@@ -285,6 +285,10 @@ private function filtrosDaListagem(): array
         }
 
         $this->data = array_merge($this->data, $this->dadosDaTela($venda));
+        // Garantia itens - computed in dadosDaTela, propagate to venda object
+        if (isset($this->data['itensGarantia'])) {
+            $venda->itensGarantia = $this->data['itensGarantia'];
+        }
         $this->data['result'] = $venda;
         if (! isset($this->data['emitente'])) {
             $this->load->model('mapos_model');
@@ -533,6 +537,56 @@ private function filtrosDaListagem(): array
         $pixPayload = $this->vendas_model->getPixPayload($idVenda, $configuracao['pix_key'] ?? null, $emitente);
         $telefone = osTelefoneWhatsApp($venda->celular ?: $venda->telefone);
 
+        // Status de entrega e data efetiva (colunas novas no schema).
+        $entregaConfirmada = strcasecmp(trim((string) ($venda->statusOperacionalEntrega ?? 'Pendente')), 'Entregue') === 0;
+        $dataEntrega = $venda->dataEntrega !== null ? substr(trim((string) $venda->dataEntrega), 0, 10) : null;
+
+        // Itens de garantia por produto (para o painel CONTROLE DE GARANTIAS).
+        $itensGarantia = [];
+        $produtos = $this->vendas_model->getProdutos($idVenda);
+        $itensParaNormalizar = array_map(static function ($produto) {
+            return [
+                'idItem' => $produto->idItens,
+                'nome' => $produto->descricao,
+                'garantia_dias_snapshot' => $produto->garantia_dias_snapshot ?? null,
+            ];
+        }, $produtos);
+
+        if ($dataEntrega !== null && $entregaConfirmada) {
+            $itensGarantia = garantiaItensNormalizados($itensParaNormalizar, $dataEntrega);
+        } else {
+            foreach ($itensParaNormalizar as $item) {
+                $snapshot = $item['garantia_dias_snapshot'] ?? null;
+                $prazo = $snapshot !== null ? (int) $snapshot : null;
+                $prazoTexto = $prazo !== null ? ($prazo . ' ' . ($prazo === 1 ? 'dia' : 'dias')) : 'Não informado';
+
+                $itensGarantia[] = [
+                    'id' => $item['idItem'],
+                    'nome' => $item['nome'],
+                    'prazo' => $prazo,
+                    'prazo_texto' => $prazoTexto,
+                    'vencimento' => null,
+                    'vencimento_br' => null,
+                    'dias_restantes' => null,
+                    'dias_vencidos' => null,
+                    'situacao' => $prazo === null ? 'nao_informado' : ($prazo === 0 ? 'zero_registrado' : 'aguardando_entrega'),
+                    'situacao_texto' => $prazo === null ? 'Informação histórica indisponível' : ($prazo === 0 ? '0 dias registrados' : 'Aguardando entrega'),
+                    'variant' => $prazo === null ? 'neutral' : ($prazo === 0 ? 'neutral' : 'neutral'),
+                    'demonstraGarantia' => false,
+                ];
+            }
+        }
+
+        $pode = [
+            'editar' => $editavel,
+            'itens' => $editavel && $venda->status !== 'Cancelado',
+            'faturar' => $editavel && (int) $venda->faturado === 0 && $venda->status !== 'Cancelado',
+            'excluir' => $this->permite('dVenda') && $this->vendas_model->isEditable($idVenda),
+            'cobrar' => $this->permite('aCobranca') && ! $cobrancas && $totais['total'] > 0,
+            'ver_cobranca' => $this->permite('vCobranca'),
+            'ver_cliente' => $this->permite('vCliente'),
+        ];
+
         return [
             'venda' => $venda,
             'totais' => $totais,
@@ -547,15 +601,10 @@ private function filtrosDaListagem(): array
             ],
             'whatsapp' => $telefone === null ? null : ['telefone' => $telefone],
             'garantia_ate' => ($venda->garantia_modelo ?? null) === 'por_item' ? null : vendaGarantiaAte($venda->dataVenda, $venda->garantia),
-            'pode' => [
-                'editar' => $editavel,
-                'itens' => $editavel && $venda->status !== 'Cancelado',
-                'faturar' => $editavel && (int) $venda->faturado === 0 && $venda->status !== 'Cancelado',
-                'excluir' => $this->permite('dVenda') && $this->vendas_model->isEditable($idVenda),
-                'cobrar' => $this->permite('aCobranca') && ! $cobrancas && $totais['total'] > 0,
-                'ver_cobranca' => $this->permite('vCobranca'),
-                'ver_cliente' => $this->permite('vCliente'),
-            ],
+            'entregaConfirmada' => $entregaConfirmada,
+            'dataEntrega' => $dataEntrega,
+            'itensGarantia' => $itensGarantia,
+            'pode' => $pode,
         ];
     }
 
@@ -622,6 +671,7 @@ private function filtrosDaListagem(): array
         $partes = match ($tipo) {
             'produto' => ['produtos', 'totais', 'desconto', 'pix', 'faturar'],
             'desconto' => ['totais', 'desconto', 'pix', 'faturar'],
+            'entrega' => ['entrega', 'garantias', 'totais'],
             default => [],
         };
 
@@ -711,6 +761,231 @@ private function filtrosDaListagem(): array
 
         log_info('Alterou o snapshot de garantia de um item da venda. ID (venda): ' . $idVenda . ', vínculo: ' . $idItem);
         $this->responderTrechos($idVenda, 'produto', 'Garantia do item atualizada.');
+    }
+
+    /**
+     * Confirma a entrega efetiva da venda (independente do faturamento) e
+     * passa a contagem de garantia a valer a partir da data informada.
+     *
+     * - Requer permissão de edição de venda (eVenda) e venda que ainda pode
+     *   ser alterada (não faturada sem permissão, não cancelada).
+     * - Idempotente: se a venda já está ENTREGUE com a mesma data, responde
+     *   200 sem gravar de novo; se já está ENTREGUE com data diferente,
+     *   responde 409 pedindo correção administrativa explícita.
+     * - NÃO fatura, NÃO quita, NÃO movimenta estoque, NÃO dispara e-mails.
+     */
+    public function confirmarEntrega()
+    {
+        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eVenda')) {
+            $this->responderJson(403, ['result' => false, 'message' => 'Você não tem permissão para editar vendas.']);
+
+            return;
+        }
+
+        $venda = $this->vendaParaAlterar(true);
+        if (! $venda) {
+            return;
+        }
+
+        $idVenda = (int) $venda->idVendas;
+
+        // Data informada (input type=date); quando vazia, usa hoje no fuso operacional.
+        $postData = trim((string) $this->input->post('dataEntrega'));
+        if ($postData === '') {
+            $dataEntrega = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
+        } else {
+            $dataEntrega = dataIsoParaYmd($postData);
+            if ($dataEntrega === null) {
+                $this->responderJson(422, ['result' => false, 'message' => 'Data de entrega inválida.', 'erros' => ['dataEntrega' => 'Informe uma data válida.']]);
+
+                return;
+            }
+        }
+
+        $hoje = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
+        if (strcmp($dataEntrega, $hoje) > 0) {
+            $this->responderJson(422, ['result' => false, 'message' => 'A data de entrega não pode estar no futuro.', 'erros' => ['dataEntrega' => 'A entrega efetiva não pode estar no futuro.']]);
+
+            return;
+        }
+
+        $this->db->trans_start();
+
+        $travada = $this->db->query(
+            'SELECT idVendas, status, faturado, statusOperacionalEntrega, dataEntrega FROM vendas WHERE idVendas = ? FOR UPDATE',
+            [$idVenda]
+        )->row();
+
+        if ($travada === null) {
+            $this->db->trans_rollback();
+            $this->responderJson(404, ['result' => false, 'message' => 'Venda não encontrada.']);
+
+            return;
+        }
+
+        if (strcasecmp(trim((string) $travada->status), 'Cancelado') === 0) {
+            $this->db->trans_rollback();
+            $this->responderJson(422, ['result' => false, 'message' => 'Venda cancelada não pode ser marcada como entregue.']);
+
+            return;
+        }
+
+        $entregaAtual = trim((string) ($travada->statusOperacionalEntrega ?? ''));
+        $dataAtual = $travada->dataEntrega !== null ? substr(trim((string) $travada->dataEntrega), 0, 10) : null;
+
+        // Idempotência: já entregue com a mesma data — não grava nada.
+        if (strcasecmp($entregaAtual, 'Entregue') === 0 && $dataAtual !== null && strcmp($dataAtual, $dataEntrega) === 0) {
+            $this->db->trans_rollback();
+            $this->responderJson(200, [
+                'result' => true,
+                'message' => 'Entrega já confirmada para ' . dataBr($dataEntrega) . '.',
+                'html' => $this->partesDaTela($idVenda, ['dados', 'entrega', 'garantias']),
+                'totais' => $this->vendas_model->totais($this->vendas_model->getById($idVenda)),
+            ]);
+
+            return;
+        }
+
+        // Já entregue em data diferente: correção exige ação administrativa explícita.
+        if (strcasecmp($entregaAtual, 'Entregue') === 0 && $dataAtual !== null && strcmp($dataAtual, $dataEntrega) !== 0) {
+            $this->db->trans_rollback();
+            $this->responderJson(409, [
+                'result' => false,
+                'message' => 'Esta venda já está marcada como entregue em ' . dataBr($dataAtual) . '. Para corrigir a data, use a ação administrativa de correção de entrega.',
+                'erros' => ['_geral' => 'Entrega já confirmada em outra data. Use a correção administrativa para alterar.'],
+            ]);
+
+            return;
+        }
+
+        $this->db->set('statusOperacionalEntrega', 'Entregue');
+        $this->db->set('dataEntrega', $dataEntrega);
+        $this->db->where('idVendas', $idVenda);
+        $this->db->where('statusOperacionalEntrega', 'Pendente');
+        $this->db->update('vendas');
+
+        if ($this->db->affected_rows() !== 1) {
+            $this->db->trans_rollback();
+            $this->responderJson(409, ['result' => false, 'message' => 'A venda mudou enquanto a entrega era confirmada. Recarregue a página.']);
+
+            return;
+        }
+
+        if ($this->db->trans_status() === false || ! $this->db->trans_commit()) {
+            $this->db->trans_rollback();
+            $this->responderJson(500, ['result' => false, 'message' => 'Não foi possível confirmar a entrega. Nenhuma alteração foi gravada.']);
+
+            return;
+        }
+
+        log_info('Confirmou a entrega da venda. ID (venda): ' . $idVenda . ', data: ' . $dataEntrega);
+        $vendaAtualizada = $this->vendas_model->getById($idVenda);
+        $this->responderJson(200, [
+            'result' => true,
+            'message' => 'Entrega confirmada para ' . dataBr($dataEntrega) . '. As garantias passam a contar a partir desta data.',
+            'html' => $this->partesDaTela($idVenda, ['entrega', 'garantias']),
+            'totais' => $vendaAtualizada === null ? null : $this->vendas_model->totais($vendaAtualizada),
+        ]);
+    }
+
+    /**
+     * Correção administrativa da data de entrega de uma venda já confirmada
+     * como ENTREGUE. Uso excepcional: não reabre nem altera faturamento.
+     */
+    public function corrigirEntrega()
+    {
+        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eVenda')) {
+            $this->responderJson(403, ['result' => false, 'message' => 'Você não tem permissão para corrigir entregas.']);
+
+            return;
+        }
+
+        $venda = $this->vendaParaAlterar(false);
+        if (! $venda) {
+            return;
+        }
+
+        $idVenda = (int) $venda->idVendas;
+
+        $dataEntrega = dataIsoParaYmd(trim((string) $this->input->post('dataEntrega')));
+        if ($dataEntrega === null) {
+            $this->responderJson(422, ['result' => false, 'message' => 'Data de entrega inválida.', 'erros' => ['dataEntrega' => 'Informe uma data válida.']]);
+
+            return;
+        }
+
+        $hoje = (new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo')))->format('Y-m-d');
+        if (strcmp($dataEntrega, $hoje) > 0) {
+            $this->responderJson(422, ['result' => false, 'message' => 'A data de entrega não pode estar no futuro.', 'erros' => ['dataEntrega' => 'A entrega efetiva não pode estar no futuro.']]);
+
+            return;
+        }
+
+        $this->db->trans_start();
+
+        $travada = $this->db->query(
+            'SELECT idVendas, status, statusOperacionalEntrega, dataEntrega FROM vendas WHERE idVendas = ? FOR UPDATE',
+            [$idVenda]
+        )->row();
+
+        if ($travada === null) {
+            $this->db->trans_rollback();
+            $this->responderJson(404, ['result' => false, 'message' => 'Venda não encontrada.']);
+
+            return;
+        }
+
+        if (strcasecmp(trim((string) $travada->status), 'Cancelado') === 0) {
+            $this->db->trans_rollback();
+            $this->responderJson(422, ['result' => false, 'message' => 'Venda cancelada não pode ter a entrega corrigida.']);
+
+            return;
+        }
+
+        $entregaAtual = trim((string) ($travada->statusOperacionalEntrega ?? ''));
+        if (strcasecmp($entregaAtual, 'Entregue') !== 0) {
+            $this->db->trans_rollback();
+            $this->responderJson(409, ['result' => false, 'message' => 'A venda ainda não está confirmada como entregue; use a ação "Confirmar entrega".']);
+
+            return;
+        }
+
+        $dataAtual = $travada->dataEntrega !== null ? substr(trim((string) $travada->dataEntrega), 0, 10) : null;
+        if ($dataAtual === $dataEntrega) {
+            $this->db->trans_rollback();
+            $this->responderJson(200, [
+                'result' => true,
+                'message' => 'A data de entrega já é ' . dataBr($dataEntrega) . '.',
+                'html' => $this->partesDaTela($idVenda, ['dados', 'entrega', 'garantias']),
+            ]);
+
+            return;
+        }
+
+        $this->db->set('dataEntrega', $dataEntrega);
+        $this->db->where('idVendas', $idVenda);
+        $this->db->update('vendas');
+
+        if ($this->db->affected_rows() !== 1) {
+            $this->db->trans_rollback();
+            $this->responderJson(409, ['result' => false, 'message' => 'A venda mudou durante a correção. Recarregue a página.']);
+
+            return;
+        }
+
+        if ($this->db->trans_status() === false || ! $this->db->trans_commit()) {
+            $this->db->trans_rollback();
+            $this->responderJson(500, ['result' => false, 'message' => 'Não foi possível corrigir a entrega. Nenhuma alteração foi gravada.']);
+
+            return;
+        }
+
+        log_info('Corrigiu a data de entrega da venda. ID (venda): ' . $idVenda . ', de: ' . ($dataAtual ?? 'null') . ', para: ' . $dataEntrega);
+        $this->responderJson(200, [
+            'result' => true,
+            'message' => 'Data de entrega corrigida para ' . dataBr($dataEntrega) . '. As garantias foram recalculadas.',
+            'html' => $this->partesDaTela($idVenda, ['entrega', 'garantias']),
+        ]);
     }
 
     /**

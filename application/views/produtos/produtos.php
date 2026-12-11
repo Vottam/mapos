@@ -26,6 +26,24 @@ $colunas = [
         ? [component('pill-status', ['label' => 'Baixo', 'variant' => 'warning']), (string) (int) $p->estoque]
         : (string) (int) $p->estoque],
     ['label' => 'Preço', 'align' => 'right', 'nowrap' => true, 'render' => fn ($p) => dinheiro($p->precoVenda)],
+    ['label' => 'Garantia', 'nowrap' => true, 'render' => function ($p) {
+        $dias = garantiaSugestaoCatalogoDias($p, 'produto');
+        if ($dias === null) {
+            return component('pill-status', ['label' => '—', 'variant' => 'neutral', 'dot' => false, 'attrs' => ['title' => 'Prazo de garantia não configurado']]);
+        }
+        $texto = (int) $dias === 0 ? '0 dias' : ((int) $dias . ' ' . ((int) $dias === 1 ? 'dia' : 'dias'));
+        $attrs = [];
+        if (garantiaDiasCustomizado($p)) {
+            $attrs['title'] = 'Prazo personalizado';
+        } else {
+            $attrs['title'] = 'Herdado do padrão global';
+        }
+        $passThrough = (int) ($p->supplier_warranty_pass_through ?? 0) === 1;
+        if ($passThrough) {
+            $attrs['title'] .= ' (repasse de fornecedor ativo)';
+        }
+        return component('pill-status', ['label' => $texto, 'variant' => (int) $dias === 0 ? 'neutral' : 'success', 'dot' => false, 'attrs' => $attrs]);
+    }],
     ['label' => 'Ações', 'align' => 'right', 'nowrap' => true, 'render' => function ($p) use ($pode) {
         // A descrição já leva à ficha: sem botão "ver", para a tabela caber a partir de 640px.
         $acoes = [];

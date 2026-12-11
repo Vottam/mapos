@@ -1,5 +1,6 @@
 <?php $totalServico = 0;
-$totalProdutos = 0; ?>
+$totalProdutos = 0;
+$logoImpressao = base_url('assets/img/mastertrend-logo.png'); ?>
 <!DOCTYPE html>
 <html lang="pt-br">
 
@@ -89,7 +90,7 @@ $totalProdutos = 0; ?>
                                     <tr>
                                         <td colspan="5" class="alert">Você precisa configurar os dados do emitente. >>><a href="<?php echo base_url(); ?>index.php/mapos/emitente">Configurar</a>
                                             <<<</td> </tr> <?php } else { ?>
-                                    <td style="width: 25% ;text-align: center" ><img src="<?php echo convertUrlToUploadsPath($emitente->url_logo); ?>" style="max-height: 100px"></td>
+                                    <td style="width: 25% ;text-align: center" ><img src="<?= html_escape($logoImpressao) ?>" style="max-height: 100px"></td>
                                     <tr>
                                         <td colspan="5" style="text-align: center; font-size: 11px;" >
                                             <span style="font-size: 12px; text-transform: uppercase"><b><?php echo $emitente->nome; ?></b></br></span>
@@ -152,7 +153,7 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                     <tr>
                                         <td><b>Inicial: </b><?php echo date('d/m/Y', strtotime($result->dataInicial)); ?></td>
                                         <td><b>Final: </b><?php echo $result->dataFinal ? date('d/m/Y', strtotime($result->dataFinal)) : ''; ?></td>
-                                        <?php if ($result->garantia != null) { ?><td><b>Garantia:</b></br><?php echo $result->garantia . ' dia(s)'; ?><?php } ?></td>
+                                        <?php if (($result->garantia_modelo ?? null) !== 'por_item' && $result->garantia != null) { ?><td><b>Garantia:</b></br><?php echo $result->garantia . ' dia(s)'; ?></td><?php } ?>
                                     </tr>
                                 <?php } ?>
 
@@ -178,7 +179,7 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                         </tr>
                                     <?php } ?>
                                 <?php } ?>
-                                <?php if ($result->garantias_id != null) { ?>
+                                <?php if (($result->garantia_modelo ?? null) !== 'por_item' && $result->garantias_id != null) { ?>
                                     <tr>
                                         <td colspan="5">
                                             <strong>Termo de Garantia: </strong><br>
@@ -204,7 +205,11 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                     $totalProdutos = $totalProdutos + $p->subTotal;
                                     echo '<tr>';
                                     echo '<td>' . $p->quantidade . '</td>';
-                                    echo '<td>' . $p->descricao . '</td>';
+                                    echo '<td>' . $p->descricao;
+                                    if (($result->garantia_modelo ?? null) === 'por_item') {
+                                        echo '<br><small>Garantia: ' . garantiaHtmlItemImpressao($p) . '</small>';
+                                    }
+                                    echo '</td>';
                                     echo '<td>R$ ' . $p->preco ?: $p->precoVenda . '</td>';
                                     echo '<td>R$ ' . number_format($p->subTotal, 2, ',', '.') . '</td>';
                                     echo '</tr>';
@@ -235,7 +240,11 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                             $totalServico = $totalServico + $subtotal;
                             echo '<tr>';
                             echo '<td>' . ($s->quantidade ?: 1) . '</td>';
-                            echo '<td>' . $s->nome . '</td>';
+                            echo '<td>' . $s->nome;
+                            if (($result->garantia_modelo ?? null) === 'por_item') {
+                                echo '<br><small>Garantia: ' . garantiaHtmlItemImpressao($s) . '</small>';
+                            }
+                            echo '</td>';
                             echo '<td>R$ ' . $preco . '</td>';
                             echo '<td>R$ ' . number_format($subtotal, 2, ',', '.') . '</td>';
                             echo '</tr>';
@@ -297,7 +306,7 @@ $totalProdutos = 0; ?>
                                             <td colspan="5" class="alert">Você precisa configurar os dados do emitente. >>><a href="<?php echo base_url(); ?>index.php/mapos/emitente">Configurar</a><<<</td>
                                         </tr>
                                     <?php } else { ?>
-                                        <td style="width: 25% ;text-align: center" ><img src="<?php echo convertUrlToUploadsPath($emitente->url_logo); ?>" style="max-height: 100px"></td>
+                                        <td style="width: 25% ;text-align: center" ><img src="<?= html_escape($logoImpressao) ?>" style="max-height: 100px"></td>
                                     <tr>
                                         <td colspan="5" style="text-align: center; font-size: 11px;" >
                                             <span style="font-size: 12px; text-transform: uppercase"><b><?php echo $emitente->nome; ?></b></br></span>
@@ -366,11 +375,9 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                                     <b>Final: </b>
                                                     <?php echo $result->dataFinal ? date('d/m/Y', strtotime($result->dataFinal)) : ''; ?>
                                                 </td>
-                                                <td>
-                                                    <?php if ($result->garantia != null) { ?>
-                                                        <b>Garantia: </b><?php echo $result->garantia . ' dia(s)'; ?>
-                                                    <?php } ?>
-                                                </td>
+                                                <?php if (($result->garantia_modelo ?? null) !== 'por_item' && $result->garantia != null) { ?>
+                                                    <td><b>Garantia: </b><?php echo $result->garantia . ' dia(s)'; ?></td>
+                                                <?php } ?>
                                         <?php } ?>
                                         <?php if ($result->descricaoProduto != null) { ?>
                                             <tr>
@@ -402,7 +409,7 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                             </tr>
                                         <?php } ?>
                                     <?php } ?>
-                                    <?php if ($result->garantias_id != null) { ?>
+                                    <?php if (($result->garantia_modelo ?? null) !== 'por_item' && $result->garantias_id != null) { ?>
                                     <tr>
                                         <td colspan="5">
                                             <strong>Termo de Garantia: </strong><br><?php echo printSafeHtml($result->textoGarantia) ?>
@@ -427,7 +434,11 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                         $totalProdutos = $totalProdutos + $p->subTotal;
                                         echo '<tr>';
                                         echo '<td>' . $p->quantidade . '</td>';
-                                        echo '<td>' . $p->descricao . '</td>';
+                                        echo '<td>' . $p->descricao;
+                                    if (($result->garantia_modelo ?? null) === 'por_item') {
+                                        echo '<br><small>Garantia: ' . garantiaHtmlItemImpressao($p) . '</small>';
+                                    }
+                                    echo '</td>';
                                         echo '<td>R$ ' . $p->preco ?: $p->precoVenda . '</td>';
                                         echo '<td>R$ ' . number_format($p->subTotal, 2, ',', '.') . '</td>';
                                         echo '</tr>';
@@ -459,7 +470,11 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                 $totalServico = $totalServico + $subtotal;
                                 echo '<tr>';
                                 echo '<td>' . ($s->quantidade ?: 1) . '</td>';
-                                echo '<td>' . $s->nome . '</td>';
+                                echo '<td>' . $s->nome;
+                            if (($result->garantia_modelo ?? null) === 'por_item') {
+                                echo '<br><small>Garantia: ' . garantiaHtmlItemImpressao($s) . '</small>';
+                            }
+                            echo '</td>';
                                 echo '<td>R$ ' . $preco . '</td>';
                                 echo '<td>R$ ' . number_format($subtotal, 2, ',', '.') . '</td>';
                                 echo '</tr>';
@@ -471,7 +486,6 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                 </tbody>
                             </table>
                         <?php } ?>
-
                         <table class="table table-bordered table-condensed">
                             <tbody>
                                 <tr>

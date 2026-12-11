@@ -6,10 +6,18 @@ if (! defined('BASEPATH')) {
 
 class Os extends MY_Controller
 {
+    /** Filtros da listagem, na query string (listagemFiltros()). */
+    public const FILTROS = [
+        'pesquisa' => 'texto',
+        'status' => ['andamento', 'orcamento', 'Orçamento', 'Negociação', 'Aberto', 'Aprovado', 'Em Andamento', 'Aguardando Peças', 'Finalizado', 'Faturado', 'Cancelado', 'Entregue', 'Sem Conserto'],
+        'de' => 'texto',
+        'ate' => 'texto',
+    ];
+
     public function __construct()
     {
         parent::__construct();
-        $this->load->helper(['form', 'os', 'clientes']);
+        $this->load->helper(['form', 'os', 'clientes', 'painel']);
         $this->load->model('os_model');
         $this->load->model('equipamentos_model');
         $this->data['menuOs'] = 'OS';
@@ -202,8 +210,14 @@ class Os extends MY_Controller
             'dataFinal' => ! empty($row->dataFinal) ? date('d/m/Y', strtotime($row->dataFinal)) : '',
             'status' => $row->status ?? '',
             'garantia' => isset($row->garantia) ? (int) $row->garantia : 0,
+            'garantiaDias' => isset($row->garantia) ? (int) $row->garantia : 0,
             'vencimentoGarantia' => $row->vencimento_garantia ?? null,
+            'vencimentoGarantiaGeral' => isset($row->vencimentoGarantiaGeral) ? (string) $row->vencimentoGarantiaGeral : null,
+            'vencimentoGarantiaGeralBr' => isset($row->vencimentoGarantiaGeral) ? date('d/m/Y', strtotime((string) $row->vencimentoGarantiaGeral)) : null,
             'situacaoGarantia' => $row->situacao_garantia ?? 'Indefinido',
+            'garantiaStatus' => $row->garantia_status ?? null,
+            'garantiaModelo' => (string) ($row->garantia_modelo ?? ''),
+            'itensGarantia' => isset($row->itensGarantia) && is_array($row->itensGarantia) ? array_values($row->itensGarantia) : [],
             'descricaoProduto' => $this->resumirTextoHistorico($row->descricaoProduto ?? '', 140),
             'defeito' => $this->resumirTextoHistorico($row->defeito ?? '', 140),
             'laudoTecnico' => $this->resumirTextoHistorico($row->laudoTecnico ?? '', 140),
@@ -299,7 +313,9 @@ class Os extends MY_Controller
             (SELECT equipamentos.equipamento FROM equipamentos_os JOIN equipamentos ON equipamentos.idEquipamentos = equipamentos_os.equipamentos_id WHERE equipamentos_os.os_id = os.idOs LIMIT 1) equipamento_tipo,
             (SELECT equipamentos.modelo FROM equipamentos_os JOIN equipamentos ON equipamentos.idEquipamentos = equipamentos_os.equipamentos_id WHERE equipamentos_os.os_id = os.idOs LIMIT 1) equipamento_modelo,
             (SELECT marcas.marca FROM equipamentos_os JOIN equipamentos ON equipamentos.idEquipamentos = equipamentos_os.equipamentos_id JOIN marcas ON marcas.idMarcas = equipamentos.marcas_id WHERE equipamentos_os.os_id = os.idOs LIMIT 1) equipamento_marca,
-            COALESCE((SELECT SUM(IF(l.valor_desconto = 0, l.valor, l.valor_desconto)) FROM lancamentos l WHERE l.tipo = \'receita\' AND l.descricao = CONCAT(\'Fatura de OS Nº: \', os.idOs)), 0) valor_faturado_real',
+            COALESCE((SELECT SUM(IF(l.valor_desconto = 0, l.valor, l.valor_desconto)) FROM lancamentos l WHERE l.tipo = \'receita\' AND l.descricao = CONCAT(\'Fatura de OS Nº: \', os.idOs)), 0) valor_faturado_real,
+            (SELECT MAX(DATE_ADD(os.dataEntrega, INTERVAL p.garantia_dias_snapshot DAY)) FROM produtos_os p WHERE p.os_id = os.idOs AND p.garantia_dias_snapshot > 0 AND os.dataEntrega IS NOT NULL) vencimento_produtos,
+            (SELECT MAX(DATE_ADD(os.dataEntrega, INTERVAL s.garantia_dias_snapshot DAY)) FROM servicos_os s WHERE s.os_id = os.idOs AND s.garantia_dias_snapshot > 0 AND os.dataEntrega IS NOT NULL) vencimento_servicos',
             $where_array,
             (int) $this->data['configuration']['per_page'],
             $offset
@@ -318,6 +334,11 @@ class Os extends MY_Controller
             $resultado->total = (float) $resultado->totalProdutos + (float) $resultado->totalServicos;
             $resultado->valorLiquido = ($valorBaseCentavos - $custoComponentesCentavos) / 100;
             $resultado->vtFaturado = (float) ($resultado->valor_faturado_real ?? 0);
+
+            // vencimento geral por item para listagem
+            $vencP = ($resultado->vencimento_produtos ?? null);
+            $vencS = ($resultado->vencimento_servicos ?? null);
+            $resultado->vencimento_geral = garantiaMaiorData($vencP !== null ? substr((string) $vencP, 0, 10) : null, $vencS !== null ? substr((string) $vencS, 0, 10) : null);
         }
 
         $this->data['filtros'] = $filtros;
@@ -398,6 +419,7 @@ class Os extends MY_Controller
                 'observacoes' => $this->input->post('observacoes'),
                 'laudoTecnico' => $this->input->post('laudoTecnico'),
                 'faturado' => 0,
+                'garantia_modelo' => 'por_item',
                 'garantia_retorno' => $this->input->post('garantia_retorno') ? 1 : 0,
                 'garantia_origem_os_id' => is_numeric($this->input->post('garantia_origem_os_id')) ? (int) $this->input->post('garantia_origem_os_id') : null,
             ];
@@ -534,8 +556,6 @@ class Os extends MY_Controller
             $data = [
                 'dataInicial' => $dataInicial,
                 'dataFinal' => $dataFinal,
-                'garantia' => $this->input->post('garantia'),
-                'garantias_id' => $termoGarantiaId,
                 'descricaoProduto' => $this->input->post('descricaoProduto'),
                 'defeito' => $this->input->post('defeito'),
                 'status' => $this->input->post('status'),
@@ -546,6 +566,12 @@ class Os extends MY_Controller
                 'garantia_retorno' => $this->input->post('garantia_retorno') ? 1 : 0,
                 'garantia_origem_os_id' => is_numeric($this->input->post('garantia_origem_os_id')) ? (int) $this->input->post('garantia_origem_os_id') : null,
             ];
+            if ($this->input->post('garantia') !== null) {
+                $data['garantia'] = $this->input->post('garantia');
+            }
+            if ($this->input->post('garantias_id') !== null) {
+                $data['garantias_id'] = $termoGarantiaId;
+            }
             $os = $this->os_model->getById($this->input->post('idOs'));
             $statusAnterior = $os->status;
             $statusNovo = $this->input->post('status');
@@ -666,6 +692,8 @@ class Os extends MY_Controller
         $this->data['result'] = $os;
         $this->data['os'] = $os;
         $this->data['valores'] = osValoresDoFormulario($this->postDoFormulario(), $os);
+        $this->data['itensGarantia'] = $this->os_model->getItensGarantiaDaOs((int) $this->uri->segment(3));
+        $this->data['itensGarantiaNormalizados'] = garantiaItensNormalizados($this->data['itensGarantia'], $os->dataEntrega ?? null);
         $this->data['erros'] = $this->form_validation->error_array();
         if ($this->data['custom_error'] && empty($this->data['erros'])) {
             $this->data['erros']['_geral'] = strip_tags($this->data['custom_error']);
@@ -777,9 +805,11 @@ class Os extends MY_Controller
                 'telefone' => $telefone,
                 'texto' => osTextoWhatsApp($configuracao['notifica_whats'] ?? '', $troca),
             ],
-            'garantia_ate' => osVencimentoGarantia($os->dataFinal, $os->garantia, $os->status, $os->dataEntrega ?? null),
+            'garantia_ate' => ($os->garantia_modelo ?? null) === 'por_item' ? null : osVencimentoGarantia($os->dataFinal, $os->garantia, $os->status, $os->dataEntrega ?? null),
+            'itensGarantia' => $this->os_model->getItensGarantiaDaOs((int) ($os->idOs ?? 0)),
             'pode' => [
                 'editar' => $editavel,
+                'garantia_item' => $this->permite('eOs') && $editavel && $os->status !== 'Cancelado' && ($os->garantia_modelo ?? null) === 'por_item',
                 'faturar' => $editavel && (int) $os->faturado === 0 && $os->status !== 'Cancelado',
                 'excluir' => $editavel && $this->permite('dOs'),
                 'cobrar' => $this->permite('aCobranca') && ! $cobrancas && $totais['total'] > 0,
@@ -1385,10 +1415,53 @@ class Os extends MY_Controller
             ->set_output(json_encode($resultado, JSON_UNESCAPED_UNICODE));
     }
 
+    public function alterarGarantiaItem()
+    {
+        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eOs')) {
+            return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para editar O.S.']);
+        }
+
+        $idOs = (int) $this->input->post('idOs');
+        $idItem = (int) $this->input->post('idItem');
+        $tipo = (string) $this->input->post('tipo');
+        $dias = garantiaNormalizarDias($this->input->post('dias'));
+        if ($idOs <= 0 || $idItem <= 0 || ! in_array($tipo, ['produto', 'servico'], true)) {
+            return $this->responderOsJson(422, ['result' => false, 'message' => 'Item da OS inválido.']);
+        }
+        if ($dias === null || ! garantiaDiasValido($dias)) {
+            $mensagem = 'Informe zero ou um número inteiro de dias.';
+            return $this->responderOsJson(422, ['result' => false, 'message' => $mensagem, 'erros' => ['dias' => $mensagem]]);
+        }
+
+        $resultado = $this->os_model->atualizarGarantiaDoItem($tipo, $idOs, $idItem, $dias);
+        if (! $resultado['ok']) {
+            return $this->responderOsJson((int) $resultado['status'], ['result' => false, 'message' => $resultado['message']]);
+        }
+
+        log_info('Alterou o snapshot de garantia de um item da OS. ID (OS): ' . $idOs . ', vínculo: ' . $idItem);
+        return $this->responderOsJson(200, [
+            'result' => true,
+            'message' => $resultado['message'],
+            'html' => $this->trechosDaOs($idOs, $this->input->post('aba')),
+        ]);
+    }
+
     public function adicionarProduto()
     {
         if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eOs')) {
             return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para editar O.S.']);
+        }
+
+        // Política comercial de OS: novos descontos por item não são aceitos.
+        // Apenas a remoção explícita de um desconto já existente (valor 0) é permitida,
+        // para migrar a operação para o desconto geral.
+        $descontoItem = trim((string) ($this->input->post('descontoItem') ?? ''));
+        if ($descontoItem !== '') {
+            $descontoItemValor = valorDecimal($descontoItem);
+            if ($descontoItemValor === null || abs((float) $descontoItemValor) > 0.0) {
+                $mensagem = 'O desconto por item não é mais aplicado a OS. Use o desconto geral da OS.';
+                return $this->responderOsJson(422, ['result' => false, 'message' => $mensagem, 'erros' => ['descontoItem' => $mensagem]]);
+            }
         }
 
         $idOs = (int) $this->input->post('idOsProduto');
@@ -1538,6 +1611,19 @@ class Os extends MY_Controller
             return;
         }
 
+        // Política comercial: novos descontos por item não são aceitos nas OS.
+        // Apenas a remoção explícita de um desconto já existente (valor 0) é
+        // permitida, para migrar a operação para o desconto geral.
+        $descontoValor = valorDecimal($valor);
+        if ($descontoValor !== null && abs((float) $descontoValor) > 0.0) {
+            $this->responderOsJson(422, [
+                'result' => false,
+                'message' => 'Novos descontos por item não são aceitos. Use o desconto geral da OS.',
+                'erros' => ['descontoItem' => 'Novos descontos por item não são aceitos. Use o desconto geral da OS.'],
+            ]);
+            return;
+        }
+
         $resultado = $this->os_model->atualizarDescontoDoItem(
             $tipo,
             (int) $os->idOs,
@@ -1620,6 +1706,16 @@ class Os extends MY_Controller
     {
         if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eOs')) {
             return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para editar O.S.']);
+        }
+
+        // Política comercial de OS: novos descontos por item não são aceitos.
+        $descontoItem = trim((string) ($this->input->post('descontoItem') ?? ''));
+        if ($descontoItem !== '') {
+            $descontoItemValor = valorDecimal($descontoItem);
+            if ($descontoItemValor === null || abs((float) $descontoItemValor) > 0.0) {
+                $mensagem = 'O desconto por item não é mais aplicado a OS. Use o desconto geral da OS.';
+                return $this->responderOsJson(422, ['result' => false, 'message' => $mensagem, 'erros' => ['descontoItem' => $mensagem]]);
+            }
         }
 
         $idOsServico = (int) $this->input->post('idOsServico');

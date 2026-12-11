@@ -17,9 +17,10 @@ services:
       - mapos_staging_db
 
   mapos_staging_php-fpm:
-    image: docker-php-fpm
+    image: mapos-staging-php85:20261202
     container_name: mapos_staging_php-fpm
     restart: always
+    command: ["/bin/sh", "-c", "crontab -r 2>/dev/null || true; exec /usr/bin/supervisord"]
     depends_on:
       - mapos_staging_mysql
     environment:
@@ -28,14 +29,26 @@ services:
       DB_PASSWORD: staging_mapos_2026
       DB_DATABASE: mapos_staging
       DB_DRIVER: mysqli
-      APP_BASEURL: /
+      APP_BASEURL: https://stagingos.mastertrend.tec.br/
       APP_ENVIRONMENT: development
+      APP_PROXY_IPS: 192.168.80.3
+      APP_COOKIE_SECURE: auto
+      STAGING_EMAIL_EXTERNAL_DELIVERY: FORBIDDEN
+      EMAIL_PROTOCOL: ""
+      EMAIL_SMTP_HOST: ""
+      EMAIL_SMTP_CRYPTO: ""
+      EMAIL_SMTP_PORT: ""
+      EMAIL_SMTP_USER: ""
+      EMAIL_SMTP_PASS: ""
+      EMAIL_VALIDATE: "false"
       STORAGE_PATH: /var/mapos-storage
     volumes:
       - "./etc/php/php.ini:/usr/local/etc/php/conf.d/php.ini"
       - "./etc/php/uploads.ini:/usr/local/etc/php/conf.d/uploads.ini"
       - "../:/var/www/html"
       - "/opt/mapos-staging-storage:/var/mapos-storage:rw"
+      - "./etc/php/cron-jobs:/etc/cron.d/cron-jobs:ro"
+      - "./etc/php/supervisord.staging.conf:/etc/supervisor/conf.d/supervisord.conf:ro"
     tmpfs:
       - "/tmp:mode=1777,uid=0,gid=0"
     networks:
@@ -52,14 +65,15 @@ services:
     env_file:
       - ".env.staging"
     ports:
-      - "0.0.0.0:8095:80"
+      - "127.0.0.1:8095:80"
     volumes:
       - "./etc/nginx/default.normalized.template.conf:/etc/nginx/conf.d/default.template:ro"
       - "../:/var/www/html"
     command: /bin/sh -c "envsubst '$$NGINX_HOST' < /etc/nginx/conf.d/default.template > /etc/nginx/conf.d/default.conf && nginx -g 'daemon off;'"
     networks:
-      - mapos_staging_front
-      - mapos_staging_app
+      mapos_staging_front: {}
+      mapos_staging_app:
+        ipv4_address: 192.168.80.3
 
 networks:
   mapos_staging_front:

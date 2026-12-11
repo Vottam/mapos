@@ -19,6 +19,20 @@ $colunas = [
         : $s->nome],
     ['key' => 'descricao', 'label' => 'Descrição', 'hide_until' => 'md'],
     ['label' => 'Preço', 'align' => 'right', 'nowrap' => true, 'render' => fn ($s) => dinheiro($s->preco)],
+    ['label' => 'Garantia', 'nowrap' => true, 'render' => function ($s) {
+        $dias = garantiaSugestaoCatalogoDias($s, 'servico');
+        if ($dias === null) {
+            return component('pill-status', ['label' => '—', 'variant' => 'neutral', 'dot' => false, 'attrs' => ['title' => 'Prazo de garantia não configurado']]);
+        }
+        $texto = (int) $dias === 0 ? '0 dias' : ((int) $dias . ' ' . ((int) $dias === 1 ? 'dia' : 'dias'));
+        $attrs = [];
+        if (garantiaDiasCustomizado($s)) {
+            $attrs['title'] = 'Prazo personalizado';
+        } else {
+            $attrs['title'] = 'Herdado do padrão global';
+        }
+        return component('pill-status', ['label' => $texto, 'variant' => (int) $dias === 0 ? 'neutral' : 'success', 'dot' => false, 'attrs' => $attrs]);
+    }],
     ['label' => 'Ações', 'align' => 'right', 'nowrap' => true, 'render' => function ($s) use ($pode) {
         $acoes = [];
         if ($pode['editar']) {

@@ -37,7 +37,12 @@ $dados = $campos([
     'E-mail' => $venda->email,
     'Vendedor' => $venda->nome,
     'Data da venda' => dataBr($venda->dataVenda),
-    'Garantia' => (int) $venda->garantia > 0 ? (int) $venda->garantia . ' dias' . ($garantia_ate ? ', até ' . dataBr($garantia_ate) : '') : null,
+    'Entrega' => strcasecmp(trim((string) ($venda->statusOperacionalEntrega ?? 'Pendente')), 'Entregue') === 0
+        ? 'Entregue' . ($venda->dataEntrega ? ' em ' . dataBr($venda->dataEntrega) : '')
+        : 'Pendente',
+    'Garantia' => ($venda->garantia_modelo ?? null) === 'por_item'
+        ? 'Por item'
+        : ((int) $venda->garantia > 0 ? (int) $venda->garantia . ' dias' . ($garantia_ate ? ', até ' . dataBr($garantia_ate) : '') : null),
 ]);
 
 $textos = $campos([
@@ -45,7 +50,7 @@ $textos = $campos([
     'Observações ao cliente' => trim(strip_tags((string) $venda->observacoes_cliente)) !== '' ? osTextoExibicao($venda->observacoes_cliente) : null,
 ]);
 ?>
-<div class="flex flex-col gap-4 pt-2 pb-8" <?= js_module('vendas/tela') ?>>
+<div class="flex flex-col gap-4 pt-2 pb-8" <?= js_module('vendas/tela') ?> data-venda-id="<?= e($idVenda) ?>">
     <header class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-3">
@@ -54,10 +59,27 @@ $textos = $campos([
             </div>
             <p class="text-caption [overflow-wrap:anywhere] text-muted"><?= e($venda->nomeCliente . ' · Vendedor: ' . $venda->nome) ?></p>
         </div>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+            <?php if (($venda->garantia_modelo ?? null) === 'por_item' && $pode['itens']) { ?>
+                <div class="flex flex-col gap-1 rounded-lg border border-border px-2 py-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="rounded-full bg-success-soft px-2 py-1 text-caption font-medium text-success-ink" data-garantia-estado="salvo" role="status" aria-live="polite">SALVO</span>
+                        <button type="button" class="rounded-lg border border-border bg-surface px-3 py-2 text-caption font-medium text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed" data-garantia-salvar>Salvar alterações</button>
+                    </div>
+                    <span class="max-w-full text-caption text-danger-ink" data-garantia-mensagem aria-live="polite"></span>
+                </div>
+            <?php } ?>
             <?php if ($pode['faturar']) { ?>
                 <?= component('button', ['label' => 'Faturar', 'icon' => 'circle-dollar-sign', 'variant' => 'outline', 'attrs' => ['data-modal-abrir' => 'faturar-venda']]) ?>
             <?php } ?>
+            <?php
+            $entregaStatus = strcasecmp(trim((string) ($venda->statusOperacionalEntrega ?? 'Pendente')), 'Entregue') === 0;
+            if (! $entregaStatus && $pode['itens']) {
+                echo component('button', ['label' => 'Confirmar entrega', 'icon' => 'circle-check', 'variant' => 'outline', 'attrs' => ['data-modal-abrir' => 'confirmar-entrega']]);
+            } elseif ($entregaStatus && $pode['editar']) {
+                echo component('button', ['label' => 'Corrigir entrega', 'icon' => 'calendar-days', 'variant' => 'ghost', 'attrs' => ['data-modal-abrir' => 'corrigir-entrega']]);
+            }
+            ?>
             <?= component('button', ['label' => 'Imprimir', 'icon' => 'printer', 'variant' => 'ghost', 'href' => site_url('vendas/imprimir/' . $idVenda), 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]) ?>
             <?= component('button', ['label' => 'Orçamento', 'icon' => 'file-text', 'variant' => 'ghost', 'href' => site_url('vendas/imprimirVendaOrcamento/' . $idVenda), 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]) ?>
             <?= component('button', ['label' => 'Cupom 80mm', 'icon' => 'receipt', 'variant' => 'ghost', 'href' => site_url('vendas/imprimirTermica/' . $idVenda), 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]) ?>
@@ -85,17 +107,7 @@ $textos = $campos([
     <div data-os-parte="totais"><?php $this->load->view('vendas/partes/totais'); ?></div>
 
     <div class="grid gap-4 lg:grid-cols-3">
-        <section class="<?= e($caixa) ?>" aria-labelledby="secao-dados">
-            <h2 id="secao-dados" class="text-heading-sm text-text">Dados da venda</h2>
-            <dl class="mt-3 flex flex-col gap-3">
-                <?php foreach ($dados as $rotulo => $valor) { ?>
-                    <div>
-                        <dt class="text-caption text-muted"><?= e($rotulo) ?></dt>
-                        <dd class="text-body-md [overflow-wrap:anywhere] text-text"><?= componenteConteudo($valor) ?></dd>
-                    </div>
-                <?php } ?>
-            </dl>
-        </section>
+        <div data-os-parte="dados"><?php $this->load->view('vendas/partes/dados'); ?></div>
         <section class="<?= e($caixa) ?> lg:col-span-2" aria-labelledby="secao-observacoes">
             <h2 id="secao-observacoes" class="text-heading-sm text-text">Observações</h2>
             <?php if ($textos === []) { ?>
@@ -182,9 +194,79 @@ $textos = $campos([
         <div data-os-parte="produtos"><?php $this->load->view('vendas/partes/produtos'); ?></div>
     </section>
 
+    <div data-os-parte="entrega"><?php $this->load->view('vendas/partes/entrega'); ?></div>
+    <div data-os-parte="garantias"><?php $this->load->view('vendas/partes/garantias'); ?></div>
+
     <div data-os-parte="desconto"><?php $this->load->view('vendas/partes/desconto'); ?></div>
     <div data-os-parte="pix"><?php $this->load->view('vendas/partes/pix'); ?></div>
     <div data-os-parte="faturar"><?php $this->load->view('vendas/partes/faturar'); ?></div>
+
+    <?php
+    // Modal de confirmação de entrega
+    if ($pode['itens']) { ?>
+        <form id="form-confirmar-entrega" method="post" action="<?= e(site_url('vendas/confirmarEntrega')) ?>" novalidate hidden data-os-acao="entrega">
+            <input type="hidden" name="idVendas" value="<?= e($idVenda) ?>">
+        </form>
+        <?= component('modal', [
+            'id' => 'confirmar-entrega',
+            'title' => 'Confirmar entrega',
+            'size' => 'sm',
+            'body' => [
+                component('alert', [
+                    'variant' => 'info',
+                    'message' => 'A data de entrega marca o início da contagem da garantia dos itens. Ela é independente do faturamento: confirmar a entrega não fatura, não quita e não movimenta estoque.',
+                ]),
+                new HtmlSeguro('<div class="mt-4">'),
+                component('input', [
+                    'name' => 'dataEntrega',
+                    'id' => 'dataEntregaConfirmacao',
+                    'label' => 'Data efetiva de entrega',
+                    'type' => 'date',
+                    'value' => date('Y-m-d'),
+                    'required' => true,
+                    'help' => 'Padrão: hoje. Informe a data real se a entrega ocorreu antes.',
+                    'attrs' => ['form' => 'form-confirmar-entrega', 'max' => date('Y-m-d'), 'data-msg-vazio' => 'Informe a data da entrega.'],
+                ]),
+                new HtmlSeguro('</div>'),
+            ],
+            'footer' => [
+                component('button', ['label' => 'Cancelar', 'variant' => 'ghost', 'attrs' => ['data-modal-fechar' => true]]),
+                component('button', ['label' => 'Confirmar entrega', 'icon' => 'circle-check', 'variant' => 'outline', 'type' => 'submit', 'attrs' => ['form' => 'form-confirmar-entrega', 'data-rotulo-carregando' => 'Confirmando…']]),
+            ],
+        ]) ?>
+    <?php } ?>
+
+    <?php if ($pode['editar']) { ?>
+        <form id="form-corrigir-entrega" method="post" action="<?= e(site_url('vendas/corrigirEntrega')) ?>" novalidate hidden data-os-acao="entrega">
+            <input type="hidden" name="idVendas" value="<?= e($idVenda) ?>">
+        </form>
+        <?= component('modal', [
+            'id' => 'corrigir-entrega',
+            'title' => 'Corrigir data de entrega',
+            'size' => 'sm',
+            'body' => [
+                component('alert', [
+                    'variant' => 'warning',
+                    'message' => 'Esta ação corrige a data de entrega de uma venda já marcada como entregue. Use-a apenas para corrigir erro de lançamento; o faturamento não é alterado.',
+                ]),
+                new HtmlSeguro('<div class="mt-4">'),
+                component('input', [
+                    'name' => 'dataEntrega',
+                    'id' => 'dataEntregaCorrecao',
+                    'label' => 'Nova data de entrega',
+                    'type' => 'date',
+                    'value' => $venda->dataEntrega ? substr((string) $venda->dataEntrega, 0, 10) : date('Y-m-d'),
+                    'required' => true,
+                    'attrs' => ['form' => 'form-corrigir-entrega', 'max' => date('Y-m-d'), 'data-msg-vazio' => 'Informe a data correta.'],
+                ]),
+                new HtmlSeguro('</div>'),
+            ],
+            'footer' => [
+                component('button', ['label' => 'Cancelar', 'variant' => 'ghost', 'attrs' => ['data-modal-fechar' => true]]),
+                component('button', ['label' => 'Corrigir entrega', 'icon' => 'calendar-days', 'variant' => 'outline', 'type' => 'submit', 'attrs' => ['form' => 'form-corrigir-entrega', 'data-rotulo-carregando' => 'Corrigindo…']]),
+            ],
+        ]) ?>
+    <?php } ?>
 </div>
 
 <?php

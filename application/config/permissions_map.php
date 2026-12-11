@@ -284,6 +284,9 @@ $config['permissions_map'] = [
         'faturar' => 'eVenda',
         'excluir' => 'dVenda',
         'alterarGarantiaItem' => 'eVenda',
+        // Entrega efetiva da venda (data própria, independente do faturamento).
+        'confirmarEntrega' => 'eVenda',
+        'corrigirEntrega' => 'eVenda',
         // Auxiliares da geração do QR Code do PIX. Não são rotas.
         'validarCPF' => false,
         'validarCNPJ' => false,
