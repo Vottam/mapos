@@ -2,8 +2,8 @@
 // Reutiliza a fila serializada já aprovada em Vendas; não envia o formulário
 // completo da OS nem altera quantidade, preço, desconto, estoque ou vínculos.
 
-import { GarantiasPendentes } from '../vendas/garantias-pendentes.js?v=mapos-531-os-smart-save-pdf-layout-20261117-r2';
-import { post } from '../../lib/http.js?v=mapos-531-os-smart-save-pdf-layout-20261117-r2';
+import { GarantiasPendentes } from '../vendas/garantias-pendentes.js?v=mapos-533-upstream-integration-20261211-r1';
+import { post } from '../../lib/http.js?v=mapos-533-upstream-integration-20261211-r1';
 
 const SELETOR_FORM = 'form[data-os-garantia-item]';
 const SELETOR_CAMPO = '[data-garantia-dias]';
