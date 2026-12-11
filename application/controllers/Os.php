@@ -932,6 +932,14 @@ class Os extends MY_Controller
 
         $this->data['custom_error'] = '';
         $this->load->model('mapos_model');
+
+        // Id inexistente: a view leria property de null (500 com stack trace).
+        // Segue o mesmo contrato de impressão de etiqueta: flashdata + redirect.
+        if (! $this->os_model->getById((int) $this->uri->segment(3))) {
+            $this->session->set_flashdata('error', 'Ordem de serviço não encontrada.');
+            redirect('os');
+        }
+
         $this->data['equipamento'] = $this->os_model->getEquipamentoOs($this->uri->segment(3));
         $this->data['result'] = $this->os_model->getById($this->uri->segment(3));
         $this->data['produtos'] = $this->os_model->getProdutos($this->uri->segment(3));
