@@ -119,7 +119,7 @@
                                         <td colspan="3" style="text-align: right"><strong>Desconto: R$</strong></td>
                                         <td>
                                             <strong>
-                                                <?php echo number_format($result->valor_desconto - $totalProdutos, 2, ',', '.'); ?>
+                                                <?php echo number_format($totalProdutos - $result->valor_desconto, 2, ',', '.'); ?>
                                             </strong>
                                         </td>
                                     </tr>

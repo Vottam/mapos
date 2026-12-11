@@ -1,3 +1,9 @@
+# Changelog
+Todas as alterações serão documentadas neste arquivo
+
+Formato baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+e [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [Unreleased]
 
 ## [5.3.3] - 2026-12-01
@@ -17,7 +23,7 @@ URL base da API nas configurações e links sem sublinhado. Sem migration e sem 
 ### Fixed
 - Links do painel sem o sublinhado do navegador. #3062 [@MilsonElias](https://github.com/MilsonElias)
 
-## [5.3.1] - 2026-11-10
+## [4.55.0] - 2026-09-25
 
 ### Added
 - Adicionado política de segurança (`SECURITY.md`) e template de Pull Request. [Janei Araujo](https://github.com/jaaraujo)

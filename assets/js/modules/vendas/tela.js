@@ -1,7 +1,7 @@
 // Tela da venda: aproveita o motor de formulários AJAX da OS e coordena os
 // snapshots de garantia editáveis desta página.
 
-import iniciarOsTela, { textoSemHtml } from '../os/tela.js?v=mapos-531-item-warranty-return-20261117-r2';
+import iniciarOsTela, { aplicarTrechos, textoSemHtml } from '../os/tela.js?v=mapos-531-item-warranty-return-20261117-r2';
 import { GarantiasPendentes, normalizarDiasGarantia } from './garantias-pendentes.js?v=mapos-531-item-warranty-return-20261117-r2';
 import { ErroHttp, post as postPadrao } from '../../lib/http.js?v=mapos-531-item-warranty-return-20261117-r2';
 import { mostrarToast } from '../../lib/toast.js?v=mapos-531-item-warranty-return-20261117-r2';
@@ -95,6 +95,9 @@ export default function iniciar(raiz, opcoes = {}) {
                 });
                 if (resposta?.result !== true) {
                     throw new Error(textoSemHtml(resposta?.message) || 'O servidor não confirmou o salvamento.');
+                }
+                if (typeof resposta?.html?.garantias === 'string') {
+                    aplicarTrechos(raiz, { garantias: resposta.html.garantias });
                 }
                 return resposta;
             } catch (erro) {

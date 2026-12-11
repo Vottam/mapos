@@ -7,6 +7,8 @@
  * @var string      $versao_atual
  * @var array|null  $release         Github_updater::ultimaRelease()
  * @var bool        $tem_atualizacao
+ * @var bool        $versao_principal       A release é de uma versão principal nova (5.x → 6.x)
+ * @var string|null $guia_versao_principal  Guia de migração entre elas
  * @var list<string> $problemas       Requisitos que faltam no servidor
  * @var string|null $erro
  */
@@ -44,12 +46,31 @@ $notas = $release !== null ? trim($release['notas']) : '';
                 <p class="mt-2 text-caption text-muted">Esta release não tem descrição.</p>
             <?php } ?>
 
+            <?php if ($versao_principal) { ?>
+                <div class="mt-4 flex flex-col gap-3">
+                    <?= component('alert', [
+                        'variant' => 'warning',
+                        'title' => 'Nova versão principal',
+                        'message' => 'A ' . $release['versao'] . ' muda o sistema de forma incompatível com a ' . $versao_atual . ' (por exemplo, apps e integrações que usam a API antiga param de funcionar). Leia o guia de migração e teste numa cópia antes de atualizar.',
+                    ]) ?>
+                    <?= component('button', ['label' => 'Ler o guia de migração', 'variant' => 'link', 'icon' => 'external-link', 'href' => (string) $guia_versao_principal, 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]) ?>
+                    <?= component('checkbox', [
+                        'name' => 'confirmar_versao_principal',
+                        'id' => 'confirmar-versao-principal',
+                        'value' => '1',
+                        'label' => 'Li o guia de migração, fiz o backup e quero atualizar para a ' . $release['versao'],
+                        'attrs' => ['form' => 'form-atualizar-mapos'],
+                    ]) ?>
+                </div>
+            <?php } ?>
+
             <?php foreach ($problemas as $problema) { ?>
                 <div class="mt-4"><?= component('alert', ['variant' => 'warning', 'message' => $problema]) ?></div>
             <?php } ?>
 
             <ul class="mt-4 list-disc space-y-1 pl-5 text-caption text-muted">
                 <li>O zip da release é baixado do GitHub e só é aplicado se o SHA256 conferir com o publicado.</li>
+                <li>A versão principal nova só é instalada após leitura do guia de migração e confirmação explícita.</li>
                 <li>Os arquivos substituídos ficam guardados em <code>application/cache/atualizacao</code>; se algo falhar, tudo volta ao que era.</li>
                 <li>O <code>.env</code>, os uploads (anexos, arquivos, logos e fotos) e os logs não são alterados.</li>
                 <li>Faça um backup do banco antes, e depois clique em "Atualizar banco de dados".</li>

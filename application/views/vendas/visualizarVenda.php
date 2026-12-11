@@ -183,7 +183,7 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                 <div style="text-align: right;">
                                 <?php if ($result->valor_desconto != 0 && $result->desconto != 0): ?>
                                     <h4>SUBTOTAL: R$ <?php echo number_format($totalProdutos, 2, ',', '.'); ?></h4>
-                                    <h4>DESCONTO: R$ <?php echo number_format($result->valor_desconto - $totalProdutos, 2, ',', '.'); ?></h4>
+                                    <h4>DESCONTO: R$ <?php echo number_format($totalProdutos - $result->valor_desconto, 2, ',', '.'); ?></h4>
                                     <h4>TOTAL: R$ <?php echo number_format($result->valor_desconto, 2, ',', '.'); ?></h4>
 
                                 <?php else: ?>
