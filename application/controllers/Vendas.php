@@ -669,7 +669,11 @@ private function filtrosDaListagem(): array
     private function responderTrechos(int $idVenda, string $tipo, string $mensagem, int $status = 200, array $extras = []): void
     {
         $partes = match ($tipo) {
-            'produto' => ['produtos', 'totais', 'desconto', 'pix', 'faturar'],
+            // Qualquer mudança de item (inclusão, exclusão, desconto ou prazo de
+            // garantia) altera a tabela "Controle de garantias"; sem o trecho,
+            // o Smart Save salvava o prazo e o resumo de vencimentos ficava
+            // desatualizado até recarregar a página (KVM4_MAPOS_STAGING_533).
+            'produto' => ['produtos', 'totais', 'desconto', 'pix', 'faturar', 'garantias'],
             'desconto' => ['totais', 'desconto', 'pix', 'faturar'],
             'entrega' => ['entrega', 'garantias', 'totais'],
             default => [],
