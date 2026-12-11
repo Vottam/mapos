@@ -70,7 +70,6 @@ $notas = $release !== null ? trim($release['notas']) : '';
 
             <ul class="mt-4 list-disc space-y-1 pl-5 text-caption text-muted">
                 <li>O zip da release é baixado do GitHub e só é aplicado se o SHA256 conferir com o publicado.</li>
-                <li>A versão principal nova só é instalada após leitura do guia de migração e confirmação explícita.</li>
                 <li>Os arquivos substituídos ficam guardados em <code>application/cache/atualizacao</code>; se algo falhar, tudo volta ao que era.</li>
                 <li>O <code>.env</code>, os uploads (anexos, arquivos, logos e fotos) e os logs não são alterados.</li>
                 <li>Faça um backup do banco antes, e depois clique em "Atualizar banco de dados".</li>

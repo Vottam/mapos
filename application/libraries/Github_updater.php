@@ -185,7 +185,7 @@ class Github_updater
         return $release !== null && self::versaoPrincipal($release['versao']) > self::versaoPrincipal($this->versaoAtual);
     }
 
-    /** Guia de migração entre as versões principais, na tag da release. */
+    /** Guia de migração entre as versões principais, na tag da release (docs/migracao-5x-para-6.md). */
     public function guiaDaVersaoPrincipal(array $release): string
     {
         $de = self::versaoPrincipal($this->versaoAtual);
