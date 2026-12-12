@@ -1094,12 +1094,20 @@ class Os extends MY_Controller
 
     public function enviar_email()
     {
+        // Envia e-mail e grava log: só por POST (com CSRF), nunca por um link.
+        if ($this->input->method() !== 'post') {
+            redirect('os');
+        }
+
         if (! $this->uri->segment(3) || ! is_numeric($this->uri->segment(3))) {
             $this->session->set_flashdata('error', 'Item não pode ser encontrado, parâmetro não foi passado corretamente.');
             redirect('mapos');
         }
 
-        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'vOs')) {
+        // A primeira barreira já é 'eOs' no permissions_map.php; esta segunda
+        // checagem tem de conferir a mesma capacidade, senão a flag de
+        // visualização da OS passa a autorizar disparo de e-mail ao cliente (M-4).
+        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eOs')) {
             $this->session->set_flashdata('error', 'Você não tem permissão para enviar O.S. por e-mail.');
             redirect(base_url());
         }
