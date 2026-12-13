@@ -282,11 +282,15 @@ final class OsTelaTest extends MaposTestCase
         $this->db->query('CREATE TABLE garantias (idGarantias INTEGER PRIMARY KEY AUTOINCREMENT, refGarantia TEXT, textoGarantia TEXT)');
         $this->db->query('CREATE TABLE os (idOs INTEGER PRIMARY KEY AUTOINCREMENT, clientes_id INTEGER, usuarios_id INTEGER, garantias_id INTEGER, status TEXT, faturado INTEGER DEFAULT 0,
             desconto REAL DEFAULT 0, valor_desconto REAL DEFAULT 0, tipo_desconto TEXT, valorTotal REAL, lancamento INTEGER, dataInicial TEXT, dataFinal TEXT, garantia TEXT,
-            descricaoProduto TEXT, defeito TEXT, observacoes TEXT, laudoTecnico TEXT)');
-        $this->db->query('CREATE TABLE produtos (idProdutos INTEGER PRIMARY KEY AUTOINCREMENT, descricao TEXT, precoCompra REAL, precoVenda REAL, estoque INTEGER)');
-        $this->db->query('CREATE TABLE servicos (idServicos INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT, preco REAL)');
-        $this->db->query('CREATE TABLE produtos_os (idProdutos_os INTEGER PRIMARY KEY AUTOINCREMENT, quantidade INTEGER, preco REAL, custo_unitario REAL DEFAULT 0, custo_total REAL DEFAULT 0, os_id INTEGER, produtos_id INTEGER, subTotal REAL, desconto REAL DEFAULT 0, tipo_desconto TEXT)');
-        $this->db->query('CREATE TABLE servicos_os (idServicos_os INTEGER PRIMARY KEY AUTOINCREMENT, quantidade REAL, preco REAL, os_id INTEGER, servicos_id INTEGER, subTotal REAL, desconto REAL DEFAULT 0, tipo_desconto TEXT)');
+            dataEntrega TEXT, garantia_modelo TEXT, descricaoProduto TEXT, defeito TEXT, observacoes TEXT, laudoTecnico TEXT)');
+        $this->db->query('CREATE TABLE produtos (idProdutos INTEGER PRIMARY KEY AUTOINCREMENT, descricao TEXT, precoCompra REAL, precoVenda REAL, estoque INTEGER, garantia_dias INTEGER, garantia_dias_custom INTEGER, supplier_warranty_days INTEGER, supplier_warranty_start_date TEXT, supplier_warranty_pass_through INTEGER)');
+        $this->db->query('CREATE TABLE servicos (idServicos INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT, preco REAL, garantia_dias INTEGER, garantia_dias_custom INTEGER, supplier_warranty_days INTEGER, supplier_warranty_start_date TEXT, supplier_warranty_pass_through INTEGER)');
+        $this->db->query('CREATE TABLE produtos_os (idProdutos_os INTEGER PRIMARY KEY AUTOINCREMENT, quantidade INTEGER, preco REAL, custo_unitario REAL DEFAULT 0, custo_total REAL DEFAULT 0, os_id INTEGER, produtos_id INTEGER, subTotal REAL, desconto REAL DEFAULT 0, tipo_desconto TEXT, garantia_dias_snapshot INTEGER)');
+        $this->db->query('CREATE TABLE servicos_os (idServicos_os INTEGER PRIMARY KEY AUTOINCREMENT, quantidade REAL, preco REAL, os_id INTEGER, servicos_id INTEGER, subTotal REAL, desconto REAL DEFAULT 0, tipo_desconto TEXT, servico TEXT, garantia_dias_snapshot INTEGER)');
+        $this->db->query('CREATE TABLE cobrancas (idCobrancas INTEGER PRIMARY KEY AUTOINCREMENT, os_id INTEGER, valor REAL, status TEXT)');
+        $this->db->query('CREATE TABLE anexos (idAnexos INTEGER PRIMARY KEY AUTOINCREMENT, os_id INTEGER, anexo TEXT, thumb TEXT, path TEXT, date TEXT)');
+        $this->db->query('CREATE TABLE emitente (idEmitente INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT, cnpj TEXT, rua TEXT, numero TEXT, bairro TEXT, cidade TEXT, estado TEXT, email TEXT, telefone TEXT, url_logo TEXT)');
+        $this->db->query("INSERT INTO emitente (nome, cidade, telefone) VALUES ('MasterTrend', 'São Paulo', '1133334444')");
         $this->db->query('CREATE TABLE anotacoes_os (idAnotacoes INTEGER PRIMARY KEY AUTOINCREMENT, anotacao TEXT, data_hora TEXT, os_id INTEGER)');
         $this->db->query('CREATE TABLE lancamentos (idLancamentos INTEGER PRIMARY KEY AUTOINCREMENT, descricao TEXT, valor REAL, tipo_desconto TEXT, desconto REAL, valor_desconto REAL,
             clientes_id INTEGER, cliente_fornecedor TEXT, data_vencimento TEXT, data_pagamento TEXT, baixado INTEGER, forma_pgto TEXT, tipo TEXT, observacoes TEXT, usuarios_id INTEGER)');
@@ -547,53 +551,68 @@ final class OsTelaTest extends MaposTestCase
 
     public function testTelaMostraODescontoIndividualDosItens(): void
     {
-        $xss = '<script>alert(1)</script>';
+        // Política vigente (ebec9d22): a tela da OS não oferece desconto por
+        // item — nem no formulário de adicionar, nem em modal por linha. Item
+        // herdado com desconto continua visível na coluna "Desconto" e na
+        // legenda dos totais; a interface de edição migrou para vendas
+        // (os/partes/desconto-item-*). O endpoint os/descontoProduto fica só
+        // para remover desconto herdado (valor 0).
         $dados = ['aba' => 'produtos'] + $this->dadosDaTela(true);
         $dados['produtos'] = [
-            (object) ['idProdutos_os' => 1, 'descricao' => 'Tela ' . $xss, 'quantidade' => '2', 'preco' => '80', 'subTotal' => '144', 'desconto' => '10', 'tipo_desconto' => 'porcento'],
+            (object) ['idProdutos_os' => 1, 'descricao' => 'Tela <script>alert(1)</script>', 'quantidade' => '2', 'preco' => '80', 'subTotal' => '144', 'desconto' => '10', 'tipo_desconto' => 'porcento'],
             (object) ['idProdutos_os' => 2, 'descricao' => 'Cabo', 'quantidade' => '1', 'preco' => '20', 'subTotal' => '20', 'desconto' => '0', 'tipo_desconto' => null],
         ];
         $dados['totais'] = osTotais(164.0, 50.0, 0, null, 0, 16.0);
 
         $html = $this->renderizar('os/visualizar', $dados);
 
-        // Formulário de adicionar com o desconto do item (enviado e calculado no servidor).
-        $this->assertStringContainsString('name="descontoItem"', $html);
-        $this->assertStringContainsString('name="tipoDescontoItem"', $html);
-        // Coluna, valor e botão do modal que muda o desconto de um item já na OS.
-        $this->assertStringContainsString('10% (R$ 16,00)', $html);
-        $this->assertStringContainsString('data-modal-abrir="desconto-item-produto"', $html);
-        $this->assertStringContainsString('data-valor-tipo="porcento"', $html);
-        $this->assertStringContainsString('data-valor-desconto="10"', $html);
-        $this->assertStringContainsString('action="http://mapos.test/index.php/os/descontoProduto"', $html);
+        $this->assertStringContainsString('10% (R$ 16,00)', $html, 'O item herdado com desconto aparece na coluna Desconto.');
         $this->assertStringContainsString('Nos itens: R$ 16,00', $this->renderizar('os/partes/totais', $dados));
         $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
         $this->assertStringNotContainsString('<script', $html);
+
+        // Nenhuma interface de edição de desconto por item na OS.
+        $this->assertStringNotContainsString('name="descontoItem"', $html);
+        $this->assertStringNotContainsString('name="tipoDescontoItem"', $html);
+        $this->assertStringNotContainsString('desconto-item-produto', $html);
+        $this->assertStringNotContainsString('os/descontoProduto', $html);
 
         // Sem nenhum item com desconto, a coluna não aparece.
         $dados['produtos'] = [$dados['produtos'][1]];
         $this->assertStringNotContainsString('>Desconto</th>', $this->renderizar('os/partes/produtos', $dados));
 
-        // Faturada: nem o formulário nem o modal de desconto.
+        // Faturada: também sem interface de desconto.
         $faturada = $this->renderizar('os/visualizar', ['aba' => 'produtos'] + $this->dadosDaTela(false));
         $this->assertStringNotContainsString('descontoItem', $faturada);
-        $this->assertStringNotContainsString('desconto-item-produto', $faturada);
 
-        $servicos = $this->renderizar('os/visualizar', ['aba' => 'servicos'] + $this->dadosDaTela(true));
-        $this->assertStringContainsString('action="http://mapos.test/index.php/os/descontoServico"', $servicos);
-        $this->assertStringContainsString('data-modal-abrir="desconto-item-servico"', $servicos);
+        // A interface de desconto por item vive nas vendas (modal + botão).
+        $fonteProdutosVenda = (string) file_get_contents(APPPATH . 'views/vendas/partes/produtos.php');
+        $this->assertStringContainsString('osBotaoDescontoDoItem($p', $fonteProdutosVenda, 'A venda mantém o botão de desconto do item.');
+        $fonteVisualizarVenda = (string) file_get_contents(APPPATH . 'views/vendas/visualizar.php');
+        $this->assertStringContainsString('os/partes/desconto-item-modal', $fonteVisualizarVenda, 'O modal de desconto por item é só da venda.');
+        $this->assertStringNotContainsString('os/partes/desconto-item-modal', (string) file_get_contents(APPPATH . 'views/os/visualizar.php'), 'A tela da OS não inclui o modal.');
     }
 
     public function testImpressoesEEmailUsamOValorComDescontoDoItem(): void
     {
-        $views = [
-            'os/imprimirOs', 'os/imprimirOsTermica', 'os/emails/os', 'conecte/imprimirOs', 'conecte/imprimirVenda',
-            'vendas/imprimirVenda', 'vendas/imprimirVendaTermica', 'vendas/imprimirVendaOrcamento',
-        ];
-        foreach ($views as $view) {
+        // Contrato vigente: impressões e e-mails usam o valor calculado no
+        // servidor (osValorDoItem(), ou o subTotal gravado) e nunca preço ×
+        // quantidade vindos do navegador. A nota "Desconto: ..." por item (#2880)
+        // não é exibida nas impressões da OS desde o baseline LIVE 5.2.2
+        // (9af89eb4, capturado em ebec9d22); o helper continua coberto como
+        // função pura em testValorDoItemEDescontosDosItens e é usado nas vendas.
+        foreach (['os/imprimirOs', 'os/imprimirOsTermica', 'os/emails/os', 'conecte/imprimirOs'] as $view) {
             $fonte = (string) file_get_contents(APPPATH . 'views/' . $view . '.php');
-            $this->assertStringContainsString('osDescontoItemNota($p)', $fonte, $view . ' mostra o desconto do produto.');
-            $this->assertStringNotContainsString('$preco * ($s->quantidade ?: 1)', $fonte, $view . ' soma o serviço pelo valor com desconto.');
+            $this->assertStringContainsString('osValorDoItem($s)', $fonte, $view . ' soma o serviço pelo valor com desconto.');
+            $this->assertStringNotContainsString('$preco * ($s->quantidade ?: 1)', $fonte, $view . ' não multiplica o preço cru do item.');
+        }
+
+        $this->assertStringContainsString('osValorDoItem($p)', (string) file_get_contents(APPPATH . 'views/os/imprimirOs.php'), 'os/imprimirOs usa o valor com desconto também no produto.');
+
+        foreach (['os/imprimirOsTermica', 'os/emails/os', 'conecte/imprimirOs', 'conecte/imprimirVenda', 'vendas/imprimirVenda', 'vendas/imprimirVendaTermica', 'vendas/imprimirVendaOrcamento'] as $view) {
+            $fonte = (string) file_get_contents(APPPATH . 'views/' . $view . '.php');
+            $this->assertMatchesRegularExpression('/\$totalProdutos \+?= \$totalProdutos \+ (\$p->subTotal|osValorDoItem\(\$p\))/', $fonte, $view . ' soma o produto pelo valor líquido gravado.');
+            $this->assertStringNotContainsString('* $p->quantidade', $fonte, $view . ' não recalcula o produto a partir da quantidade.');
         }
 
         // A cobrança nos gateways usa o total da OS: CobrancaValorTest (#3014).
@@ -658,8 +677,10 @@ final class OsTelaTest extends MaposTestCase
     // --- Endpoints JSON ------------------------------------------------
 
     /**
-     * Controller com as dependências do CodeIgniter trocadas por fakes. As
-     * partes da tela não são renderizadas: o teste confere quais foram pedidas.
+     * Controller com as dependências do CodeIgniter trocadas por fakes. O loader
+     * é o MaposTestLoader do harness (model()/library()/helper()/view() reais do
+     * contrato do CI): as partes da tela não são renderizadas de verdade — o
+     * teste confere quais foram pedidas por trechosDaOs().
      */
     private function controller(Os_model $model, array $post, bool $permitido = true, array $configuracao = ['control_estoque' => '1']): object
     {
@@ -667,6 +688,16 @@ final class OsTelaTest extends MaposTestCase
             public $os_model;
 
             public $produtos_model;
+
+            public $servicos_model;
+
+            public $mapos_model;
+
+            public $equipamentos_model;
+
+            public $email_model;
+
+            public $form_validation;
 
             public $load;
 
@@ -680,44 +711,83 @@ final class OsTelaTest extends MaposTestCase
 
             public $db;
 
+            /** Partes pedidas por trechosDaOs(), na ordem do contrato. */
             public array $partes = [];
 
             public function __construct()
             {
             }
-
-            protected function partesDaTela(int $idOs, array $partes): array
-            {
-                $this->partes = $partes;
-
-                return array_fill_keys($partes, '<p>trecho</p>');
-            }
         };
+
+        // O POST do teste é a superglobal: o controller normaliza $_POST (preço
+        // com vírgula, os_id) e o validador do harness lê de lá, como no CI real.
+        $_POST = $post;
 
         $controller->os_model = $model;
         $controller->db = $this->db;
         $controller->data = ['configuration' => $configuracao];
-        $controller->load = new class() {
-            public function model($nome)
+        $controller->load = new class($controller, function ($chave = null) {
+            return $chave === null ? $_POST : ($_POST[$chave] ?? null);
+        }) extends MaposTestLoader {
+            /** Dono local: $controller do pai é privado e invisível aqui. */
+            public $dono;
+
+            public function view($nome, $dados = [], $retornar = false)
             {
+                if (preg_match('#^os/partes/([a-z_]+)$#', (string) $nome, $m) && $this->dono !== null) {
+                    $this->dono->partes[] = $m[1];
+                }
+
+                return '<p>trecho</p>';
             }
         };
-        $controller->produtos_model = new class() {
+        $controller->load->dono = $controller;
+        // O construtor real do controller é omitido, então o model de equipamentos
+        // (usado por dadosDaTela) é injetado direto, como o loader faria.
+        $controller->equipamentos_model = new class() {
+            public function getByOs(int $osId): ?object
+            {
+                return null;
+            }
+
+            public function listarPorOs(int $osId): array
+            {
+                return [];
+            }
+        };
+        $controller->produtos_model = new class($this->db) {
             public array $chamadas = [];
+
+            public function __construct(private $db)
+            {
+            }
 
             public function updateEstoque($produto, $quantidade, $operacao)
             {
                 $this->chamadas[] = [(int) $produto, (int) $quantidade, $operacao];
             }
+
+            public function getById($id)
+            {
+                return $this->db->get_where('produtos', ['idProdutos' => (int) $id])->row();
+            }
         };
-        $controller->input = new class($post) {
-            public function __construct(private array $post)
+        $controller->servicos_model = new class($this->db) {
+            public function __construct(private $db)
             {
             }
 
+            public function getById($id)
+            {
+                return $this->db->get_where('servicos', ['idServicos' => (int) $id])->row();
+            }
+        };
+        // Como o CI_Input, lê a superglobal: o controller normaliza $_POST
+        // (preço com vírgula, os_id) e essa normalização precisa ser visível.
+        $controller->input = new class() {
             public function post($chave = null)
             {
-                return $chave === null ? $this->post : ($this->post[$chave] ?? null);
+                return $chave === null ? $_POST : ($_POST[$chave] ?? null);
             }
 
             public function get($chave = null)
@@ -773,6 +843,15 @@ final class OsTelaTest extends MaposTestCase
             }
         };
 
+        // No CI real, os models resolvem permission/session/data pela
+        // superinstância (CI_Model::__get → get_instance()). O Os_model usa
+        // $this->permission em isEditable()/osEditavelNaTransacao(), então os
+        // mesmos fakes do controller são publicados na instância de teste.
+        $ci = maposTestInstance();
+        $ci->permission = $controller->permission;
+        $ci->session = $controller->session;
+        $ci->data = ['configuration' => $configuracao + ['control_editos' => '1']];
+
         return $controller;
     }
 
@@ -785,20 +864,24 @@ final class OsTelaTest extends MaposTestCase
     {
         $this->criarBanco();
         $this->db->query("UPDATE os SET desconto = 10, valor_desconto = 315, tipo_desconto = 'porcento' WHERE idOs = 1");
-        // A quantidade do POST é ignorada: na v4 ela vinha do navegador.
+        // A quantidade do POST é ignorada: vem do banco.
         $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'quantidade' => '99', 'produto' => '42']);
 
         $controller->excluirProduto();
 
         [$status, $corpo] = $this->resposta($controller);
-        $this->assertSame(200, $status);
+        $this->assertSame(200, $status, (string) json_encode($corpo));
         $this->assertTrue($corpo['result']);
-        $this->assertStringContainsString('desconto foi removido', $corpo['message']);
-        $this->assertSame(['abas', 'produtos', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
-        $this->assertSame(50.0, (float) $corpo['totais']['total']);
-        $this->assertSame([[1, 3, '+']], $controller->produtos_model->chamadas);
+        // Contrato atual (trechosDaOs): as partes da tela voltam na ordem do loop
+        // do controller, sem bloco 'totais' na resposta (o cliente reconsultou as
+        // partes). A mensagem combinada com o desconto saiu do endpoint; o
+        // zeroing do desconto geral é conferido direto no banco.
+        $this->assertSame('Produto excluído da OS.', $corpo['message']);
+        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
+        $this->assertSame(50.0, $this->model()->totais($this->model()->getById(1))['total'], 'Só o serviço de R$ 50,00 resta.');
         $this->assertSame(0, (int) $this->db->query('SELECT COUNT(*) AS n FROM produtos_os WHERE os_id = 1')->row()->n);
-        $this->assertSame(0.0, (float) $this->db->query('SELECT valor_desconto FROM os WHERE idOs = 1')->row()->valor_desconto);
+        $this->assertSame(13, (int) $this->db->query('SELECT estoque FROM produtos WHERE idProdutos = 1')->row()->estoque, 'Os 3 voltam ao estoque (10 + 3), não os 99 do POST.');
+        $this->assertSame(0.0, (float) $this->db->query('SELECT valor_desconto FROM os WHERE idOs = 1')->row()->valor_desconto, 'O desconto geral é zerado com o novo total.');
     }
 
     public function testItemDeOutraOsOuOsInexistenteDa404(): void
@@ -819,7 +902,8 @@ final class OsTelaTest extends MaposTestCase
     {
         $this->criarBanco();
 
-        $controller = $this->controller($this->model(false), ['idOs' => '1', 'idItem' => '1']);
+        // Sem a capacidade eOs a resposta é 403 e nada é apagado.
+        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1'], false);
         $controller->excluirServico();
         [$status, $corpo] = $this->resposta($controller);
         $this->assertSame(403, $status);
@@ -829,55 +913,85 @@ final class OsTelaTest extends MaposTestCase
         $controller = $this->controller($this->model(), ['idOs' => '1', 'anotacao' => 'Oi'], false);
         $controller->adicionarAnotacao();
         $this->assertSame(403, $this->resposta($controller)[0]);
+        $this->assertSame(0, (int) $this->db->query('SELECT COUNT(*) AS n FROM anotacoes_os')->row()->n);
+
+        // OS que não pode mais ser alterada: o contrato atual do endpoint é 409
+        // (conflito de estado), não o 403 antigo. A checagem é do controller,
+        // via isEditable(), antes de qualquer gravação.
+        $controller = $this->controller($this->model(false), ['idOs' => '1', 'idItem' => '1']);
+        $controller->excluirServico();
+        [$status, $corpo] = $this->resposta($controller);
+        $this->assertSame(409, $status, (string) json_encode($corpo));
+        $this->assertFalse($corpo['result']);
+        $this->assertSame('Esta OS não pode mais ser alterada.', $corpo['message']);
+        $this->assertSame(1, (int) $this->db->query('SELECT COUNT(*) AS n FROM servicos_os')->row()->n, 'Nada foi apagado.');
     }
 
     public function testAdicionarProduto(): void
     {
         $this->criarBanco();
 
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idProduto' => '1', 'quantidade' => '20', 'preco' => '100']);
+        // O contrato POST da tela é idOsProduto (views/os/visualizar.php); o
+        // controller não usa 'idOs' aqui.
+        $controller = $this->controller($this->model(), ['idOsProduto' => '1', 'idProduto' => '1', 'quantidade' => '20', 'preco' => '100']);
         $controller->adicionarProduto();
         [$status, $corpo] = $this->resposta($controller);
-        $this->assertSame(422, $status);
-        $this->assertSame('Estoque insuficiente: há 10 em estoque.', $corpo['erros']['quantidade']);
+        // Estoque insuficiente é decidido na transação do model: o UPDATE
+        // condicional não afeta linha e o contrato é 409 com a mensagem do model.
+        $this->assertSame(409, $status, (string) json_encode($corpo));
+        $this->assertSame('Estoque insuficiente para esta quantidade.', $corpo['message']);
+        $this->assertSame(2, (int) $this->db->query('SELECT COUNT(*) AS n FROM produtos_os')->row()->n, 'Nada foi gravado.');
+        $this->assertSame(10, (int) $this->db->query('SELECT estoque FROM produtos WHERE idProdutos = 1')->row()->estoque);
 
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idProduto' => '1', 'quantidade' => '2', 'preco' => '89,90', 'os_id' => '2']);
+        $controller = $this->controller($this->model(), ['idOsProduto' => '1', 'idProduto' => '1', 'quantidade' => '2', 'preco' => '89,90', 'os_id' => '2']);
         $controller->adicionarProduto();
         [$status, $corpo] = $this->resposta($controller);
         $this->assertSame(200, $status, (string) json_encode($corpo));
-        $this->assertSame('Tela adicionado à OS.', $corpo['message']);
-        $this->assertSame([[1, 2, '-']], $controller->produtos_model->chamadas);
+        $this->assertSame('Produto adicionado à OS.', $corpo['message']);
         $linha = $this->db->query('SELECT * FROM produtos_os ORDER BY idProdutos_os DESC LIMIT 1')->row();
-        $this->assertSame(1, (int) $linha->os_id, 'A OS vem do idOs conferido, não de outro campo do POST.');
+        $this->assertSame(1, (int) $linha->os_id, 'A OS vem de idOsProduto conferido, não de outro campo do POST.');
         $this->assertSame(179.8, (float) $linha->subTotal);
         $this->assertSame(40.0, (float) $linha->custo_unitario);
         $this->assertSame(80.0, (float) $linha->custo_total);
+        $this->assertSame(8, (int) $this->db->query('SELECT estoque FROM produtos WHERE idProdutos = 1')->row()->estoque, 'Débito de 2 no estoque.');
 
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idServico' => '77', 'quantidade' => '1', 'preco' => '10']);
+        $controller = $this->controller($this->model(), ['idOsServico' => '1', 'idServico' => '77', 'quantidade' => '1', 'preco' => '10']);
         $controller->adicionarServico();
-        $this->assertSame('Escolha um serviço da lista.', $this->resposta($controller)[1]['erros']['servico']);
+        [$status, $corpo] = $this->resposta($controller);
+        $this->assertSame(422, $status);
+        $this->assertSame('Serviço não encontrado.', $corpo['message']);
     }
 
     public function testAdicionarProdutoComDescontoDoItem(): void
     {
+        // Política comercial MasterTrend (ebec9d22): novos descontos por item não
+        // são aceitos em OS. O endpoint recusa 422 antes de qualquer gravação e
+        // só permite 0 explícito (remover). O cálculo puro de desconto do item
+        // continua coberto em osDescontoDoItem()/osItemDoFormulario() acima e no
+        // fluxo de vendas.
         $this->criarBanco();
         $this->db->query("UPDATE os SET desconto = 10, valor_desconto = 315, tipo_desconto = 'porcento' WHERE idOs = 1");
 
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idProduto' => '1', 'quantidade' => '2', 'preco' => '80', 'tipoDescontoItem' => 'porcento', 'descontoItem' => '10']);
+        $controller = $this->controller($this->model(), ['idOsProduto' => '1', 'idProduto' => '1', 'quantidade' => '2', 'preco' => '80', 'tipoDescontoItem' => 'porcento', 'descontoItem' => '10']);
         $controller->adicionarProduto();
 
         [$status, $corpo] = $this->resposta($controller);
+        $this->assertSame(422, $status, (string) json_encode($corpo));
+        $this->assertFalse($corpo['result']);
+        $this->assertSame('O desconto por item não é mais aplicado a OS. Use o desconto geral da OS.', $corpo['message']);
+        $this->assertSame(['descontoItem' => 'O desconto por item não é mais aplicado a OS. Use o desconto geral da OS.'], $corpo['erros']);
+        $this->assertSame(2, (int) $this->db->query('SELECT COUNT(*) AS n FROM produtos_os')->row()->n, 'Nada foi gravado.');
+        $this->assertSame(315.0, (float) $this->db->query('SELECT valor_desconto FROM os WHERE idOs = 1')->row()->valor_desconto, 'O desconto geral da OS não foi tocado.');
+        $this->assertSame([], $controller->produtos_model->chamadas, 'O estoque não foi mexido.');
+
+        // Desconto zerado é a única passagem: adiciona sem desconto por item.
+        $controller = $this->controller($this->model(), ['idOsProduto' => '1', 'idProduto' => '1', 'quantidade' => '2', 'preco' => '80', 'tipoDescontoItem' => 'porcento', 'descontoItem' => '0']);
+        $controller->adicionarProduto();
+        [$status, $corpo] = $this->resposta($controller);
         $this->assertSame(200, $status, (string) json_encode($corpo));
         $linha = $this->db->query('SELECT * FROM produtos_os ORDER BY idProdutos_os DESC LIMIT 1')->row();
-        $this->assertSame(144.0, (float) $linha->subTotal, 'O subTotal é calculado no servidor: 2 × 80 menos 10%.');
-        $this->assertSame(40.0, (float) $linha->custo_unitario);
-        $this->assertSame(80.0, (float) $linha->custo_total);
-        $this->assertSame(10.0, (float) $linha->desconto);
-        $this->assertSame('porcento', $linha->tipo_desconto);
-        $this->assertSame(0.0, (float) $this->db->query('SELECT valor_desconto FROM os WHERE idOs = 1')->row()->valor_desconto, 'O desconto geral sai porque o total mudou.');
-        // 300 + 144 (produtos) e 50 (serviço).
-        $this->assertSame(494.0, (float) $corpo['totais']['total']);
-        $this->assertSame(16.0, (float) $corpo['totais']['descontoItens']);
+        $this->assertSame(160.0, (float) $linha->subTotal, '2 × 80 sem desconto por item.');
+        $this->assertSame(0.0, (float) $linha->desconto);
     }
 
     public function testAdicionarServicoComDescontoInvalidoDa422ENaoGrava(): void
@@ -898,102 +1012,123 @@ final class OsTelaTest extends MaposTestCase
         $this->criarBanco();
         $this->db->query('ALTER TABLE produtos_os DROP COLUMN desconto');
 
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idProduto' => '1', 'quantidade' => '1', 'preco' => '50', 'tipoDescontoItem' => 'real', 'descontoItem' => '5']);
+        // Política comercial primeiro: desconto novo (não zero) é recusado 422
+        // antes de qualquer checagem de schema. A mensagem "Atualizar banco" não
+        // é mais o caminho deste POST.
+        $controller = $this->controller($this->model(), ['idOsProduto' => '1', 'idProduto' => '1', 'quantidade' => '1', 'preco' => '50', 'tipoDescontoItem' => 'real', 'descontoItem' => '5']);
         $controller->adicionarProduto();
         [$status, $corpo] = $this->resposta($controller);
-        $this->assertSame(422, $status);
-        $this->assertStringContainsString('Atualizar banco', $corpo['erros']['_geral']);
+        $this->assertSame(422, $status, (string) json_encode($corpo));
+        $this->assertSame('O desconto por item não é mais aplicado a OS. Use o desconto geral da OS.', $corpo['message']);
         $this->assertSame(2, (int) $this->db->query('SELECT COUNT(*) AS n FROM produtos_os')->row()->n);
 
         // Sem desconto, adicionar continua funcionando no banco antigo.
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idProduto' => '1', 'quantidade' => '1', 'preco' => '50']);
+        $controller = $this->controller($this->model(), ['idOsProduto' => '1', 'idProduto' => '1', 'quantidade' => '1', 'preco' => '50']);
         $controller->adicionarProduto();
         $this->assertSame(200, $this->resposta($controller)[0]);
+        $this->assertSame(3, (int) $this->db->query('SELECT COUNT(*) AS n FROM produtos_os')->row()->n);
     }
 
     public function testDescontoDoProdutoJaNaOs(): void
     {
         $this->criarBanco();
+        $this->db->query("UPDATE produtos_os SET desconto = 10, tipo_desconto = 'porcento', subTotal = 270 WHERE idProdutos_os = 1");
         $this->db->query("UPDATE os SET desconto = 10, valor_desconto = 315, tipo_desconto = 'porcento' WHERE idOs = 1");
 
-        // O subTotal e o preço do POST são ignorados: valem os do banco.
+        // Política comercial (ebec9d22): aplicar desconto NOVO em item da OS é
+        // recusado, mesmo com o item já existente. O POST tenta 30 em reais.
         $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '30', 'subTotal' => '1', 'preco' => '1']);
         $controller->descontoProduto();
+        [$status, $corpo] = $this->resposta($controller);
+        $this->assertSame(422, $status, (string) json_encode($corpo));
+        $this->assertSame('Novos descontos por item não são aceitos. Use o desconto geral da OS.', $corpo['message']);
+        $linha = $this->db->query('SELECT * FROM produtos_os WHERE idProdutos_os = 1')->row();
+        $this->assertSame(270.0, (float) $linha->subTotal, 'Nada foi alterado.');
+        $this->assertSame(10.0, (float) $linha->desconto);
 
+        // A única passagem permitida é 0 explícito: remove o desconto herdado e
+        // o item volta a preço x quantidade. O subTotal do POST é ignorado.
+        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '0', 'subTotal' => '1', 'preco' => '1']);
+        $controller->descontoProduto();
         [$status, $corpo] = $this->resposta($controller);
         $this->assertSame(200, $status, (string) json_encode($corpo));
-        $this->assertSame('Desconto do item aplicado. O desconto geral da OS foi removido porque o total mudou.', $corpo['message']);
-        $this->assertSame(['abas', 'produtos', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
-        $linha = $this->db->query('SELECT * FROM produtos_os WHERE idProdutos_os = 1')->row();
-        $this->assertSame(270.0, (float) $linha->subTotal);
-        $this->assertSame(30.0, (float) $linha->desconto);
-        $this->assertSame('real', $linha->tipo_desconto);
-        $this->assertSame(0.0, (float) $this->db->query('SELECT valor_desconto FROM os WHERE idOs = 1')->row()->valor_desconto);
-        $this->assertSame([], $controller->produtos_model->chamadas, 'O estoque não muda.');
-        $this->assertSame(320.0, (float) $corpo['totais']['total']);
-
-        // 0 tira o desconto: o subTotal volta a preço x quantidade.
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '0']);
-        $controller->descontoProduto();
-        $this->assertSame('Desconto do item removido.', $this->resposta($controller)[1]['message']);
+        $this->assertSame('Desconto do item removido.', $corpo['message']);
         $linha = $this->db->query('SELECT * FROM produtos_os WHERE idProdutos_os = 1')->row();
         $this->assertSame(300.0, (float) $linha->subTotal);
         $this->assertSame(0.0, (float) $linha->desconto);
         $this->assertNull($linha->tipo_desconto);
+        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
+        $this->assertSame(315.0, (float) $corpo['totais']['total'], 'Bruto 350 com o desconto geral de 10% recalculado.');
+        $this->assertSame(0.0, (float) $corpo['totais']['descontoItens']);
     }
 
     public function testDescontoDoServicoUsaOPrecoDoCadastroQuandoAOsNaoTem(): void
     {
         $this->criarBanco();
-        // Serviço antigo, sem preço nem quantidade na OS: vale 1 × 50 do cadastro.
-        $this->db->query('UPDATE servicos_os SET preco = 0, quantidade = 0, subTotal = 0 WHERE idServicos_os = 1');
+        // Serviço antigo: sem preço nem quantidade na OS; o valor vem do cadastro (R$ 50).
+        $this->db->query('UPDATE servicos_os SET preco = 0, quantidade = 0, subTotal = 0, desconto = 20, tipo_desconto = \'real\' WHERE idServicos_os = 1');
 
+        // Aplicar desconto novo no serviço é recusado pela política (422).
         $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'porcento', 'descontoItem' => '20']);
         $controller->descontoServico();
+        [$status, $corpo] = $this->resposta($controller);
+        $this->assertSame(422, $status, (string) json_encode($corpo));
+        $this->assertSame('Novos descontos por item não são aceitos. Use o desconto geral da OS.', $corpo['message']);
 
+        // A remoção (0) continua calculando sobre o preço do cadastro quando a
+        // linha da OS não tem preço nem quantidade: bruto = 1 × 50, item volta a 50.
+        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '0']);
+        $controller->descontoServico();
         [$status, $corpo] = $this->resposta($controller);
         $this->assertSame(200, $status, (string) json_encode($corpo));
         $linha = $this->db->query('SELECT * FROM servicos_os WHERE idServicos_os = 1')->row();
-        $this->assertSame(40.0, (float) $linha->subTotal);
-        $this->assertSame(['abas', 'servicos', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
-        // 300 de produtos e 40 de serviço.
-        $this->assertSame(340.0, (float) $corpo['totais']['total']);
-        $this->assertSame(10.0, (float) $corpo['totais']['descontoItens']);
+        $this->assertSame(50.0, (float) $linha->subTotal);
+        $this->assertSame(0.0, (float) $linha->desconto);
+        // 300 de produtos e 50 de serviço.
+        $this->assertSame(350.0, (float) $corpo['totais']['total']);
+        $this->assertSame(0.0, (float) $corpo['totais']['descontoItens']);
     }
 
     public function testDescontoDoItemValidaEProtege(): void
     {
         $this->criarBanco();
+        // Item 1 já tem desconto herdado para permitir a passagem do zero.
+        $this->db->query("UPDATE produtos_os SET desconto = 10, tipo_desconto = 'real', subTotal = 290 WHERE idProdutos_os = 1");
 
-        // Valor em branco: no modal o campo é obrigatório (0 tira o desconto).
+        // Valor em branco: o modal exige o campo (0 tira o desconto).
         $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '']);
         $controller->descontoProduto();
         [$status, $corpo] = $this->resposta($controller);
         $this->assertSame(422, $status);
         $this->assertSame('Informe o desconto, ou 0 para tirar.', $corpo['erros']['descontoItem']);
 
-        // Mais que o valor do item.
+        // Qualquer valor novo é recusado pela política comercial, inclusive acima
+        // do valor do item: a proteção precede a validação aritmética.
         $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '300,01']);
         $controller->descontoProduto();
-        $this->assertSame(422, $this->resposta($controller)[0]);
+        [$status, $corpo] = $this->resposta($controller);
+        $this->assertSame(422, $status);
+        $this->assertSame('Novos descontos por item não são aceitos. Use o desconto geral da OS.', $corpo['message']);
 
-        // Item de outra OS e item que não existe.
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '2', 'tipoDescontoItem' => 'real', 'descontoItem' => '5']);
+        // Item de outra OS e item inexistente: com a passagem permitida (0) a
+        // posse do item é conferida no model e responde 404.
+        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '2', 'tipoDescontoItem' => 'real', 'descontoItem' => '0']);
         $controller->descontoProduto();
-        $this->assertSame(404, $this->resposta($controller)[0]);
-        $controller = $this->controller($this->model(), ['idOs' => '2', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '5']);
+        [$status, $corpo] = $this->resposta($controller);
+        $this->assertSame(404, $status, (string) json_encode($corpo));
+        $controller = $this->controller($this->model(), ['idOs' => '2', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '0']);
         $controller->descontoServico();
         $this->assertSame(404, $this->resposta($controller)[0]);
 
         // Sem permissão e OS que não pode mais ser alterada.
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '5'], false);
+        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '0'], false);
         $controller->descontoProduto();
         $this->assertSame(403, $this->resposta($controller)[0]);
-        $controller = $this->controller($this->model(false), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '5']);
+        $controller = $this->controller($this->model(false), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '0']);
         $controller->descontoProduto();
-        $this->assertSame(403, $this->resposta($controller)[0]);
+        $this->assertSame(409, $this->resposta($controller)[0], 'OS travada: conflito de estado, não permissão.');
 
-        $this->assertSame(0.0, (float) $this->db->query('SELECT desconto FROM produtos_os WHERE idProdutos_os = 1')->row()->desconto, 'Nada foi gravado.');
+        $this->assertSame(10.0, (float) $this->db->query('SELECT desconto FROM produtos_os WHERE idProdutos_os = 1')->row()->desconto, 'Nada foi gravado.');
     }
 
     public function testDescontoDoItemSemAMigrationPedeAtualizarOBanco(): void
@@ -1001,12 +1136,20 @@ final class OsTelaTest extends MaposTestCase
         $this->criarBanco();
         $this->db->query('ALTER TABLE servicos_os DROP COLUMN desconto');
 
+        // A política recusa desconto novo antes de qualquer checagem de schema.
         $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '5']);
-        $controller->descontoProduto();
-
+        $controller->descontoServico();
         [$status, $corpo] = $this->resposta($controller);
-        $this->assertSame(422, $status);
-        $this->assertStringContainsString('Atualizar banco', $corpo['message']);
+        $this->assertSame(422, $status, (string) json_encode($corpo));
+        $this->assertSame('Novos descontos por item não são aceitos. Use o desconto geral da OS.', $corpo['message']);
+
+        // A remoção (0) chega ao model e depende das colunas da migration #2880:
+        // sem elas o contrato é pedir a atualização do banco.
+        $controller = $this->controller($this->model(), ['idOs' => '1', 'idItem' => '1', 'tipoDescontoItem' => 'real', 'descontoItem' => '0']);
+        $controller->descontoServico();
+        [$status, $corpo] = $this->resposta($controller);
+        $this->assertSame(422, $status, (string) json_encode($corpo));
+        $this->assertStringContainsString('atualiza', $corpo['message']);
     }
 
     public function testDescontoIgnoraOResultadoDoNavegador(): void
@@ -1017,10 +1160,11 @@ final class OsTelaTest extends MaposTestCase
         $controller->adicionarDesconto();
 
         [$status, $corpo] = $this->resposta($controller);
-        $this->assertSame(200, $status);
-        $this->assertSame(['totais', 'desconto', 'pix'], array_keys($corpo['html']));
+        $this->assertSame(200, $status, (string) json_encode($corpo));
+        // trechosDaOs() devolve todas as partes da tela, na ordem do contrato.
+        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
         $os = $this->db->query('SELECT * FROM os WHERE idOs = 1')->row();
-        $this->assertSame(315.0, (float) $os->valor_desconto);
+        $this->assertSame(315.0, (float) $os->valor_desconto, 'O desconto é calculado no servidor (10% de 350); o "resultado" do navegador é ignorado.');
         $this->assertSame('porcento', $os->tipo_desconto);
     }
 
@@ -1047,7 +1191,9 @@ final class OsTelaTest extends MaposTestCase
     {
         $this->criarBanco();
         $this->db->query('UPDATE os SET valor_desconto = 315 WHERE idOs = 1');
+        // O form-faturar da tela posta os_id (e idOs) — contrato do endpoint.
         $controller = $this->controller($this->model(), [
+            'os_id' => '1',
             'idOs' => '1',
             'descricao' => 'Fatura de OS Nº: 1',
             'vencimento' => '2026-10-15',
@@ -1069,6 +1215,8 @@ final class OsTelaTest extends MaposTestCase
         $this->assertSame(315.0, (float) $lancamento->valor_desconto);
         $this->assertSame(1, (int) $lancamento->baixado);
         $this->assertSame('2026-10-10', $lancamento->data_pagamento);
+        $this->assertSame('receita', $lancamento->tipo);
+        $this->assertSame(7, (int) $lancamento->usuarios_id, 'O usuário vem da sessão, não do POST.');
 
         $os = $this->db->query('SELECT * FROM os WHERE idOs = 1')->row();
         $this->assertSame(1, (int) $os->faturado);
@@ -1084,13 +1232,14 @@ final class OsTelaTest extends MaposTestCase
     public function testFaturarComErroDeCampoNaoGrava(): void
     {
         $this->criarBanco();
-        $controller = $this->controller($this->model(), ['idOs' => '1', 'descricao' => '', 'vencimento' => '', 'formaPgto' => 'Pix']);
+        $controller = $this->controller($this->model(), ['os_id' => '1', 'descricao' => '', 'vencimento' => '', 'formaPgto' => 'Pix']);
 
         $controller->faturar();
 
         [$status, $corpo] = $this->resposta($controller);
-        $this->assertSame(422, $status);
+        $this->assertSame(422, $status, (string) json_encode($corpo));
         $this->assertSame(['descricao', 'vencimento'], array_keys($corpo['erros']));
         $this->assertSame(0, (int) $this->db->query('SELECT COUNT(*) AS n FROM lancamentos')->row()->n);
+        $this->assertSame(0, (int) $this->db->query('SELECT faturado FROM os WHERE idOs = 1')->row()->faturado);
     }
 }

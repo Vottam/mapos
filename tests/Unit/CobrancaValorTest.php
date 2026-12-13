@@ -52,6 +52,10 @@ final class CobrancaValorTest extends MaposTestCase
         $ci = (object) ['Os_model' => $os, 'vendas_model' => $vendas];
 
         return new class($ci) extends BasePaymentGateway {
+            /** BasePaymentGateway usa $ci sem declaração (estilo CI3); o PHP 8.2+
+             *  deprecia propriedade dinâmica, então o fake declara explicitamente. */
+            public $ci;
+
             public function __construct(object $ci)
             {
                 $this->ci = $ci;

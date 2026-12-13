@@ -5,6 +5,7 @@ use Piggly\Pix\StaticPayload;
 class Os_model extends CI_Model
 {
     private ?bool $historicoDisponivel = null;
+    private ?bool $descontoPorItem = null;
 
     public function __construct()
     {
@@ -1048,6 +1049,12 @@ class Os_model extends CI_Model
         return $this->db->insert('anexos');
     }
 
+    /** Anotação vinculada a uma OS, ou null quando não pertence a ela. */
+    public function getAnotacaoDaOs(int $idOs, int $idAnotacao): ?object
+    {
+        return $this->db->where('idAnotacoes', $idAnotacao)->where('os_id', $idOs)->get('anotacoes_os', 1)->row() ?: null;
+    }
+
     public function getAnexos($os)
     {
         $this->db->where('os_id', $os);
@@ -1697,13 +1704,8 @@ class Os_model extends CI_Model
     /** Indica se os descontos individuais estão disponíveis no schema ativo. */
     public function descontoPorItemDisponivel(): bool
     {
-        static $disponivel = null;
-        if ($disponivel === null) {
-            $disponivel = $this->db->field_exists('desconto', 'produtos_os')
-                && $this->db->field_exists('desconto', 'servicos_os');
-        }
-
-        return $disponivel;
+        return $this->descontoPorItem ??= $this->db->field_exists('desconto', 'produtos_os')
+            && $this->db->field_exists('desconto', 'servicos_os');
     }
 
     public function indicadoresFinanceirosSql(): array

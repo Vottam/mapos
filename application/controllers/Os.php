@@ -2323,8 +2323,14 @@ class Os extends MY_Controller
         $id = (int) ($this->input->post('idItem') ?: $this->input->post('idAnotacao'));
         $idOs = (int) $this->input->post('idOs');
 
-        if ($id <= 0) {
+        if ($id <= 0 || $idOs <= 0) {
             return $this->responderOsJson(422, ['result' => false, 'message' => 'Anotação inválida.']);
+        }
+
+        // A anotação precisa pertencer à OS informada: sem isso, um idOs de
+        // outra OS editável permitia apagar anotação alheia (IDOR).
+        if ($this->os_model->getAnotacaoDaOs($idOs, $id) === null) {
+            return $this->responderOsJson(404, ['result' => false, 'message' => 'Anotação não encontrada nesta OS.']);
         }
 
         if ($this->os_model->delete('anotacoes_os', 'idAnotacoes', $id) == true) {
