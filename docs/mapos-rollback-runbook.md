@@ -21,3 +21,17 @@ retoma está COMITADO localmente — não há mais "patch não commitado".
 - Dump pré-rotação verificado: `staging-db-pre-rotation.sql.gz` em `/root/hermes-audits/KVM4_MAPOS_STAGING_533_FINAL_REMEDIATION_RESUME_20261212/backups/`, modo 0600, SHA em `evidence/staging-db-pre-rotation.sha256`. Restore somente em banco NOVO de ensaio sob corrupção verificada; jamais por cima do `mapos_staging` ativo nem para reverter senha.
 
 LIVE nunca é alvo de restore/rollback deste runbook.
+
+## Resultado da promoção definitiva LIVE — 2026-12-13
+
+O candidato `c5a85030d0476b77dff2fff878b4997256873d89` foi publicado e validado. O checkpoint de rollback está em `/root/hermes-audits/KVM4_MAPOS_533_DEFINITIVE_LIVE_PROMOTION_20261213/backup/`:
+
+- `production-package-5.2.2-mastertrend-3fceb638/` é a cópia integral do package anterior, byte-idêntica ao package servido antes da janela.
+- `mapos-pre-533.sql.gz` é o dump consistente anterior ao cutover, gzip e SHA-256 verificados e restaurado em banco descartável isolado.
+- Cópias dos 31 arquivos substituídos, `.env`, Compose LIVE, `default.conf` endurecido, template nginx e estado da cerca de e-mail foram mantidas sob permissões restritas.
+
+Rollback de código sem perda de transações: fechar HTTP via Nginx, restaurar os 31 arquivos do `backup/delta-before/` preservando metadata/inodes, manter/restaurar o template seguro, reiniciar somente o PHP-FPM e confirmar nginx `default.conf` SHA `0aef98b6…`, `nginx -t`, chains/DNAT, login autenticado e smoke. Não restaurar o Nginx vulnerável pré-hardening.
+
+Ponto de não retorno: qualquer transação comercial após a reabertura. Após esse ponto, não restaurar o dump cegamente; reverter apenas código/configuração compatível e preservar banco. Avaliar dados comerciais somente com estratégia de reconciliação que preserve todas as transações pós-checkpoint.
+
+Nenhum rollback foi executado; código atual 5.3.3, banco LIVE e dados comerciais continuam em operação.

@@ -61,3 +61,16 @@ FINAL_CANDIDATE_DELTA.tsv, SHA256SUMS).
 - Não fazer push ou rewrite de histórico. A remediação de refs do repo público deve ser tratada em missão separada; os segredos já estão revogados no banco.
 - LIVE permanece read-only; nenhuma promoção, restart, migration, alteração de dados, usuário/permissão ou configuração LIVE.
 - Antes de qualquer recreate STAGING, aguardar término de manutenção Docker compartilhada e verificar chains NAT/filter imediatamente antes da operação.
+
+## Resultado da promoção definitiva LIVE — 2026-12-13
+
+A promoção autorizada foi executada a partir do release de código imutável `c5a85030d0476b77dff2fff878b4997256873d89` (branch `feature/mapos-533-fork-preserving-staging` no momento do cutover). Evidências completas: `/root/hermes-audits/KVM4_MAPOS_533_DEFINITIVE_LIVE_PROMOTION_20261213/`.
+
+- LIVE declarado/efetivo: 5.3.3; package montado permanece no caminho histórico `production-package-5.2.2-mastertrend-3fceb638` (nome do package não é a versão efetiva).
+- Delta aplicado arquivo por arquivo: 21 PHP + 10 assets; nginx `default.conf` endurecido já existente foi preservado; o template foi alinhado ao hardening. Sem substituir `application/vendor`, `.env`, banco ou dados.
+- Schema e ledger preservados; migrations executadas: 0. Backup LIVE pré-promoção com restore isolado validado está retido por no mínimo 30 dias; rollback de código disponível.
+- Smoke autenticado, rotas comerciais read-only, PDF, impressões HTML, API contratual, segurança HTTP e fila suspensa certificados. Fila, fence 427 e ID 453 permanecem inalterados; e-mail/replay/retry proibidos nesta promoção.
+- Contagem da delta final reconciliada com os artefatos mais recentes: 21 PHP + 10 assets (31 caminhos); os inventários antigos de 9/18 PHP são snapshots anteriores.
+- Durante o freeze, `docker stop` removeu a DNAT de 8105. Foi recriado somente o Nginx LIVE pelo Compose autoritativo, após verificação das chains; publicação local/HTTPS restaurada e configuração segura confirmada.
+- `install/` e aviso do instalador ausentes no runtime; a origem do instalador para instalação limpa continua fora do escopo e não é certificada.
+- A operação comercial foi reaberta após os gates. Eventos não comerciais de sessão/log foram registrados; agregados de negócio, schema, ledger, fila e storage permaneceram iguais.
