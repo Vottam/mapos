@@ -435,10 +435,10 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                         echo '<tr>';
                                         echo '<td>' . $p->quantidade . '</td>';
                                         echo '<td>' . $p->descricao;
-                                    if (($result->garantia_modelo ?? null) === 'por_item') {
-                                        echo '<br><small>Garantia: ' . garantiaHtmlItemImpressao($p) . '</small>';
-                                    }
-                                    echo '</td>';
+                                        if (($result->garantia_modelo ?? null) === 'por_item') {
+                                            echo '<br><small>Garantia: ' . garantiaHtmlItemImpressao($p) . '</small>';
+                                        }
+                                        echo '</td>';
                                         echo '<td>R$ ' . $p->preco ?: $p->precoVenda . '</td>';
                                         echo '<td>R$ ' . number_format($p->subTotal, 2, ',', '.') . '</td>';
                                         echo '</tr>';
@@ -471,10 +471,10 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                 echo '<tr>';
                                 echo '<td>' . ($s->quantidade ?: 1) . '</td>';
                                 echo '<td>' . $s->nome;
-                            if (($result->garantia_modelo ?? null) === 'por_item') {
-                                echo '<br><small>Garantia: ' . garantiaHtmlItemImpressao($s) . '</small>';
-                            }
-                            echo '</td>';
+                                if (($result->garantia_modelo ?? null) === 'por_item') {
+                                    echo '<br><small>Garantia: ' . garantiaHtmlItemImpressao($s) . '</small>';
+                                }
+                                echo '</td>';
                                 echo '<td>R$ ' . $preco . '</td>';
                                 echo '<td>R$ ' . number_format($subtotal, 2, ',', '.') . '</td>';
                                 echo '</tr>';
