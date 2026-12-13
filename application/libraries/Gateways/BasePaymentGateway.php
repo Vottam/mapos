@@ -35,6 +35,22 @@ abstract class BasePaymentGateway implements PaymentGateway
         }
     }
 
+    /**
+     * Resolve o valor da cobrança pela mesma regra usada nas telas de OS e
+     * vendas. Os gateways não devem recomputar totais nem aceitar valor do cliente.
+     */
+    protected function valorDaCobranca(object $entity, string $tipo): float
+    {
+        switch ($tipo) {
+            case PaymentGateway::PAYMENT_TYPE_OS:
+                return (float) $this->ci->Os_model->totais($entity)['total'];
+            case PaymentGateway::PAYMENT_TYPE_VENDAS:
+                return (float) $this->ci->vendas_model->totais($entity)['total'];
+            default:
+                throw new \Exception('Tipo de entidade a ser gerado a cobrança inválido!');
+        }
+    }
+
     public function errosCadastro($entity = null)
     {
         if ($entity == null) {

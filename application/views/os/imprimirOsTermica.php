@@ -236,7 +236,7 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                 <?php setlocale(LC_MONETARY, 'en_US');
                         foreach ($servicos as $s) {
                             $preco = $s->preco ?: $s->precoVenda;
-                            $subtotal = $preco * ($s->quantidade ?: 1);
+                            $subtotal = osValorDoItem($s);
                             $totalServico = $totalServico + $subtotal;
                             echo '<tr>';
                             echo '<td>' . ($s->quantidade ?: 1) . '</td>';
@@ -466,7 +466,7 @@ if (!empty($result->cidade) || !empty($result->estado) || !empty($result->cep)) 
                                     <?php setlocale(LC_MONETARY, 'en_US');
                             foreach ($servicos as $s) {
                                 $preco = $s->preco ?: $s->precoVenda;
-                                $subtotal = $preco * ($s->quantidade ?: 1);
+                                $subtotal = osValorDoItem($s);
                                 $totalServico = $totalServico + $subtotal;
                                 echo '<tr>';
                                 echo '<td>' . ($s->quantidade ?: 1) . '</td>';
