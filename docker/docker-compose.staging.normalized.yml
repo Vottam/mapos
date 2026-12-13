@@ -7,9 +7,9 @@ services:
       - ".env.staging"
     environment:
       MYSQL_DATABASE: mapos_staging
-      MYSQL_ROOT_PASSWORD: staging_root_2026
+      MYSQL_ROOT_PASSWORD: ${MYSQL_MAPOS_ROOT_PASSWORD}
       MYSQL_USER: mapos_staging
-      MYSQL_PASSWORD: staging_mapos_2026
+      MYSQL_PASSWORD: ${MYSQL_MAPOS_PASSWORD}
     volumes:
       - "./data-staging/db/mysql:/var/lib/mysql"
       - "../banco.sql:/docker-entrypoint-initdb.d/01-banco.sql:ro"
@@ -26,7 +26,7 @@ services:
     environment:
       DB_HOSTNAME: mapos_staging_mysql
       DB_USERNAME: mapos_staging
-      DB_PASSWORD: staging_mapos_2026
+      DB_PASSWORD: ${MYSQL_MAPOS_PASSWORD}
       DB_DATABASE: mapos_staging
       DB_DRIVER: mysqli
       APP_BASEURL: https://stagingos.mastertrend.tec.br/
