@@ -39,3 +39,6 @@ application/storage/
 # Dados de runtime/staging (nao pertence ao repositorio da aplicação)
 docker/data-staging/
 docker/.env.staging
+
+# Espelho de runtime da politica de sessao ociosa (config.php le do disco; nao pertence ao Git)
+application/cache/sessao-idle-policy.json
