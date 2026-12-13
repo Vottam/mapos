@@ -307,6 +307,54 @@ function iniciarValores(doc, armazem = globalThis.localStorage) {
     }
 }
 
+async function iniciarFiltrosOperacionais(raiz, get) {
+    for (const grupo of raiz.querySelectorAll('[data-painel-abas]')) {
+        const lista = raiz.querySelector(`[data-painel-lista="${grupo.dataset.painelAbas}"]`);
+        if (!lista || !grupo.dataset.painelUrl) {
+            continue;
+        }
+
+        grupo.addEventListener('click', async (evento) => {
+            const aba = evento.target.closest('[data-painel-aba][data-status]');
+            if (!aba || !grupo.contains(aba)) {
+                return;
+            }
+
+            const anterior = grupo.querySelector('[data-painel-aba][aria-selected="true"]');
+            if (anterior === aba) {
+                return;
+            }
+
+            const raizDoDocumento = raiz.ownerDocument ?? doc;
+            const url = new URL(grupo.dataset.painelUrl, raizDoDocumento.location?.href ?? 'http://localhost');
+            url.searchParams.set('status', aba.dataset.status);
+            for (const botao of grupo.querySelectorAll('[data-painel-aba]')) {
+                botao.setAttribute('aria-selected', botao === aba ? 'true' : 'false');
+                botao.tabIndex = botao === aba ? 0 : -1;
+            }
+
+            try {
+                const resposta = await get(url.pathname + url.search);
+                if (!resposta?.result || typeof resposta.html !== 'string') {
+                    throw new Error('Resposta inválida ao carregar o status do painel.');
+                }
+                lista.innerHTML = resposta.html;
+            } catch (erro) {
+                if (anterior) {
+                    anterior.setAttribute('aria-selected', 'true');
+                    anterior.tabIndex = 0;
+                }
+                aba.setAttribute('aria-selected', 'false');
+                aba.tabIndex = -1;
+                mostrarToast({ mensagem: erro instanceof ErroHttp && erro.status === 403
+                    ? 'Sua sessão expirou. Recarregue a página.'
+                    : 'Não foi possível carregar este status. Tente de novo.', variante: 'danger' }, raiz.ownerDocument);
+                console.error('[painel] falha ao carregar lista por status', erro);
+            }
+        });
+    }
+}
+
 export default function iniciar(raiz, { doc = document, get = getPadrao } = {}) {
     const dados = lerJson('painel-dados', null, doc);
 
@@ -317,4 +365,5 @@ export default function iniciar(raiz, { doc = document, get = getPadrao } = {}) 
     iniciarValores(doc);
     iniciarGraficos(raiz, dados, doc).catch(avisar);
     iniciarAgenda(raiz, { doc, get }).catch(avisar);
+    iniciarFiltrosOperacionais(raiz, get).catch(avisar);
 }

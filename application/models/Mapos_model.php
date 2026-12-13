@@ -257,14 +257,13 @@ class Mapos_model extends CI_Model
     }
 
     /**
-     * Quantidade e valor das OS por status (#3037), opcionalmente só as abertas
-     * (os.dataInicial) num intervalo — o filtro de mês do gráfico do painel. O
-     * valor é o mesmo "valor da OS" das telas (o desconto total quando há; senão
-     * produtos + serviços, já com o desconto por item).
+     * Quantidade e valor das OS por status. O intervalo de datas é opcional e
+     * reservado às visualizações históricas; o resumo operacional passa a usar
+     * todos os estados ativos, sem limitar pela data de abertura.
      *
      * @return array<string, array{qtd: int, valor: float}>  status => resumo
      */
-    public function osResumoPorStatus(?string $inicio = null, ?string $fim = null): array
+    public function osResumoPorStatus(?string $inicio = null, ?string $fim = null, ?array $statusAtivos = null): array
     {
         // Com o desconto individual dos itens (#2880), o valor do item é o subTotal gravado.
         $valorProduto = 'produtos_os.preco * produtos_os.quantidade';
@@ -285,6 +284,12 @@ class Mapos_model extends CI_Model
         if ($fim !== null) {
             $this->db->where('os.dataInicial <=', $fim);
         }
+        if ($statusAtivos !== null) {
+            if ($statusAtivos === []) {
+                return [];
+            }
+            $this->db->where_in('os.status', $statusAtivos);
+        }
         $this->db->group_by('os.status');
 
         $resumo = [];
@@ -297,8 +302,8 @@ class Mapos_model extends CI_Model
 
     /**
      * OS nos status pedidos, da entrega mais próxima para a mais distante (sem
-     * data de entrega no fim), para a lista do painel. Com $inicio/$fim, só as
-     * abertas no intervalo (os.dataInicial), para a lista seguir o mês (#3037).
+     * data de entrega no fim), para a lista do painel. Com $inicio/$fim, restringe
+     * por data de abertura, exclusivamente para visões históricas.
      */
     public function osParaPainel(array $status, int $limite, ?string $inicio = null, ?string $fim = null): array
     {

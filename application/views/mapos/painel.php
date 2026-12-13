@@ -173,7 +173,7 @@ $radarMes = $radar_mes ?? date('Y-m');
                     <?= component('button', ['label' => 'Ver OS', 'variant' => 'ghost', 'size' => 'sm', 'href' => site_url('os')]) ?>
                 </div>
                 <?php if ($os_grafico === []) { ?>
-                    <?= component('empty-state', ['title' => 'Nenhuma OS cadastrada', 'message' => 'As OS aparecem aqui por status.', 'icon' => 'chart-pie', 'class' => 'border-0']) ?>
+                    <?= component('empty-state', ['title' => 'Nenhuma OS ativa', 'message' => 'OS finalizadas, canceladas e em orçamento não aparecem no gráfico operacional.', 'icon' => 'chart-pie', 'class' => 'border-0']) ?>
                 <?php } else { ?>
                     <div class="relative mx-auto mt-4 aspect-square max-w-72">
                         <canvas data-grafico="os" role="img" aria-label="Gráfico de OS por status"></canvas>

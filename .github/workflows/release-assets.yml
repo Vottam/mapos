@@ -84,6 +84,7 @@ jobs:
             --exclude './tests/*' \
             --exclude './docker/*' \
             --exclude './scripts/*' \
+            --exclude './install/*' \
             --exclude './assets/src/*' \
             --exclude './.php-cs-fixer.cache' \
             --exclude './.phpunit.cache' \

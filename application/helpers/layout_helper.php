@@ -313,7 +313,7 @@ if (! function_exists('layoutAssetVersion')) {
      */
     function layoutAssetVersion(): string
     {
-        return 'mapos-533-upstream-integration-20261211-r1';
+        return 'mapos-533-dashboard-status-20261212-r2';
     }
 }
 

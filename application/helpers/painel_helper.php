@@ -21,12 +21,12 @@ if (! defined('PAINEL_VENDAS_ABERTAS')) {
 
 if (! defined('PAINEL_OS_ABAS')) {
     // Status mostrados como abas na seção de OS do painel (#3036), nesta ordem.
-    define('PAINEL_OS_ABAS', ['Aberto', 'Aprovado', 'Em Andamento', 'Aguardando Peças', 'Finalizado']);
+    define('PAINEL_OS_ABAS', PAINEL_OS_ANDAMENTO);
 }
 
 if (! defined('PAINEL_VENDAS_ABAS')) {
-    // Status mostrados como abas na seção de Vendas do painel (#3036), nesta ordem.
-    define('PAINEL_VENDAS_ABAS', ['Aberto', 'Aprovado', 'Aguardando Peças', 'Finalizado']);
+    // O filtro detalhado representa exatamente o universo do cartão aberto.
+    define('PAINEL_VENDAS_ABAS', PAINEL_VENDAS_ABERTAS);
 }
 
 if (! defined('PAINEL_GRUPOS_STATUS')) {
