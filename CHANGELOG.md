@@ -8,15 +8,7 @@ e [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [5.3.4] - 2026-12-15
 
-Prepara a 5.x para a chegada da v6. Sem migration e sem variável nova no `.env`.
-
-### Changed
-- Atualização pelo painel: enquanto houver uma versão mais nova da série instalada, é ela que é oferecida; a versão principal seguinte (6.0.0) só aparece com a série em dia. Quem está na 5.x recebe as correções da 5.x antes de migrar.
-- A confirmação "li o guia de migração" da atualização 5.x → 6.x só é exigida de quem **usou a API v1** (que a v6 remove) nos últimos 90 dias, e a tela diz quando foi o último uso. Sem uso da API (ou com ela desligada) a tela mostra só o aviso e o link do guia, e a atualização segue como uma comum.
-
-### Fixed
-- Atualização para a v6: os arquivos que a nova versão removeu (controllers e bibliotecas da API v1 e outros) ficavam no servidor, porque o atualizador só grava arquivos. Agora, quando a release traz a lista `arquivos-removidos.txt`, eles são movidos para `application/cache/atualizacao/removidos-*`, sem apagar e sem tocar no `.env`, nos uploads e no `assets/img`.
-- Dependências: `guzzlehttp/guzzle` 7.18.0, `guzzlehttp/psr7` 2.13.7 e `guzzlehttp/promises` 2.6.2, por advisories de segurança.
+Atualizador: a série 5.x recebe a correção estável mais recente antes da v6; a confirmação da migração só é exigida se a API v1 foi usada recentemente; arquivos removidos são guardados em cache recuperável (preservando `.env`, uploads, `install/`, `assets/img` e caminhos configurados). Dependências Guzzle/PSR-7 atualizadas para corrigir advisories do Composer. Sem migrations.
 
 ## [5.3.3] - 2026-12-01
 
