@@ -74,3 +74,36 @@ A promoção autorizada foi executada a partir do release de código imutável `
 - Durante o freeze, `docker stop` removeu a DNAT de 8105. Foi recriado somente o Nginx LIVE pelo Compose autoritativo, após verificação das chains; publicação local/HTTPS restaurada e configuração segura confirmada.
 - `install/` e aviso do instalador ausentes no runtime; a origem do instalador para instalação limpa continua fora do escopo e não é certificada.
 - A operação comercial foi reaberta após os gates. Eventos não comerciais de sessão/log foram registrados; agregados de negócio, schema, ledger, fila e storage permaneceram iguais.
+
+## 5.3.4 (STAGING, 2026-12-16)
+
+Atualização de manutenção da série 5 aplicada primeiro no STAGING
+(`https://stagingos.mastertrend.tec.br`), commit local
+`e61fd971` na branch `feature/mapos-533-fork-preserving-staging`.
+
+- Delta oficial `v5.3.3..v5.3.4`: 3 commits, 8 arquivos rastreados,
+  **nenhuma migration** e nenhuma variável nova obrigatória no `.env`.
+- Integração por `cherry-pick` da tag oficial, com duas adaptações do fork:
+  `composer.lock` reconciliado (mantém os pacotes do fork, atualiza apenas
+  Guzzle 7.18.0 / Promises 2.6.2 / PSR-7 2.13.7) e `CHANGELOG.md`/`README.md`
+  recompostos para não perder o histórico do fork.
+- O `application/vendor` do STAGING é um overlay de runtime (fora do versionamento
+  de código): os 7 caminhos do delta de dependências foram aplicados por cópia e
+  verificados hash a hash, e o commit `e4fa373a` registra os 32 arquivos de vendor
+  correspondentes para rastreabilidade.
+- `application/config/github_updater.php` ganhou o inventário de proteções do fork
+  em `ignored_files` (API v1, helpers/libraries personalizados, logos MasterTrend,
+  `docs/api-autenticacao.md`). Essa lista vale tanto para a sobrescrita do zip
+  quanto para a limpeza de obsoletos (`removerObsoletos()`).
+- Gates obrigatórios antes de qualquer promoção LIVE da série 5:
+  `composer install/validate`, `composer audit`, PHPUnit no PHP 8.5 alvo, `npm run
+  test:js`, lint PHP, E2E autenticado no origin do STAGING, verificação de
+  `git status` limpo e manifesto SHA-256 de todos os arquivos rastreados contra o
+  commit. A 5.3.4 não exige migration: confirmar o ledger (`tools migrate` como
+  NO-OP) e não rodar migrations por hábito.
+- O hardening nginx do LIVE (só `^/index.php` ao FPM) continua sendo gate G1-G5 da
+  promoção: na promoção NÃO recriar a exposição, o template endurecido vai junto.
+- Para a série 6, a limpeza de obsoletos da release move arquivos listados em
+  `arquivos-removidos.txt` que não estejam em `ignored_files`. Antes de promover
+  qualquer 6.x, revalidar a lista de proteções do fork contra a lista oficial da
+  release e o inventário de customizações.

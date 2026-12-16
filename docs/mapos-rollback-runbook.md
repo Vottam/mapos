@@ -35,3 +35,28 @@ Rollback de código sem perda de transações: fechar HTTP via Nginx, restaurar 
 Ponto de não retorno: qualquer transação comercial após a reabertura. Após esse ponto, não restaurar o dump cegamente; reverter apenas código/configuração compatível e preservar banco. Avaliar dados comerciais somente com estratégia de reconciliação que preserve todas as transações pós-checkpoint.
 
 Nenhum rollback foi executado; código atual 5.3.3, banco LIVE e dados comerciais continuam em operação.
+
+## Rollback específico 5.3.4 → 5.3.3 (STAGING)
+
+A 5.3.4 não toca o banco, então o rollback é só de arquivos e do overlay de
+dependências.
+
+1. `git -C /opt/mapos-staging reset --hard c6909a8d8cb9f99de84c56c14651e4c7796ad5f8`
+   (ref de recuperação preservada também em
+   `backup/mapos-staging-533-pre-534-20261216T012500Z`).
+2. Restaurar os 7 caminhos do overlay de vendor a partir de
+   `/root/hermes-audits/KVM4_MAPOS_STAGING_534_FORK_PRESERVING_UPDATE_20261216T003300Z/backups/vendor-before/`
+   (`guzzlehttp/guzzle`, `guzzlehttp/promises`, `guzzlehttp/psr7` e os 4 arquivos
+   de `composer/`), conferindo contra `evidence/vendor-before-manifest.sha256`.
+3. Verificar `application/.env` (SHA-256 esperado `6e2f97c18ec4752f…`, dono
+   `root:tape 660`) e `application/config/github_updater.php` contra o blob
+   `c6909a8d` — a proteção do fork é config, não banco.
+4. `docker exec mapos_staging_php-fpm supervisorctl restart php-fpm` (não
+   reiniciar MySQL nem nginx; `install/` não existe no runtime e não deve ser
+   recriado).
+5. Confirmar `Versão: 5.3.3` no dashboard autenticado e o ledger `20261119000000`
+   inalterado.
+
+Rollback completo do checkpoint pré-deploy (bundle + tar de arquivos + storage +
+dump do banco) está em `docs/mapos-rollback-runbook.md` na seção 5.3.3 e vale
+igual para esta versão, usando os artefatos da missão 5.3.4.
