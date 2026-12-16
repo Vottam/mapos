@@ -18,12 +18,14 @@ Configurações → Atualizar → **Verificar atualização** (precisa da permis
 
 `application/.env`, `assets/anexos`, `assets/arquivos`, `assets/uploads`, `assets/userImage`, `application/storage`, `application/logs`, `application/cache` e a pasta `install/`. Para proteger mais caminhos nesta instalação, use `ignored_files` em `application/config/github_updater.php`.
 
+A partir da 5.3.4, a lista `arquivos-removidos.txt` da release é tratada apenas na atualização de código: caminhos removidos são movidos para `application/cache/atualizacao/removidos-<versão>-<data>` em vez de apagados. Arquivos ignorados pelo administrador e `assets/img/` não são movidos. Arquivos locais do fork que não estejam em `ignored_files` e coincidam com um caminho da lista também podem ser movidos; confira a lista da release e configure os caminhos personalizados antes de atualizar. O processo não examina nem move automaticamente arquivos fora da lista.
+
 No `.htaccess` da raiz, o bloco `# php -- BEGIN cPanel-generated handler` (a versão do PHP escolhida no MultiPHP Manager do cPanel, comum na HostGator) é mantido: o `.htaccess` novo vem do zip, e o bloco é recolocado nele. Sem isso o domínio voltaria ao PHP padrão da hospedagem e o sistema pararia com "Your Composer dependencies require a PHP version >= 8.5.0" (#3046).
 
 ## Depois de atualizar
 
 - Clique em **Atualizar banco de dados** (as migrations não rodam sozinhas).
-- Arquivos que a versão nova removeu continuam no servidor: a atualização só grava os que estão no zip.
+- Quando a release inclui `arquivos-removidos.txt`, os arquivos listados são preservados em `application/cache/atualizacao/removidos-*`. Confirme o conteúdo recuperável antes de removê-lo manualmente. A 5.3.4 não inclui essa lista; este mecanismo prepara versões futuras, sem retirar a API v1 ou arquivos do fork nesta atualização.
 
 ## Limites de segurança
 
