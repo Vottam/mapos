@@ -843,4 +843,132 @@ final class AtualizadorTest extends MaposTestCase
         $configurar = (string) file_get_contents(APPPATH . 'views/mapos/configurar.php');
         $this->assertStringNotContainsString('são apagadas', $configurar);
     }
+
+    // --- Proteções do fork MasterTrend em ignored_files ---------------------
+
+    /**
+     * Lista de caminhos que este fork mantém e personalizou, todos declarados
+     * como removidos pela série 6. Se um deles sair de
+     * `application/config/github_updater.php`, a personalização iria para
+     * `application/cache/atualizacao/removidos-*` numa atualização futura e o
+     * recurso deixaria de responder.
+     *
+     * @return array<string, string> caminho => motivo
+     */
+    private function caminhosPersonalizadosDoFork(): array
+    {
+        return [
+            'application/controllers/api/v1/ApiController.php' => 'API v1 própria do fork',
+            'application/controllers/api/v1/OsController.php' => 'API v1 própria do fork',
+            'application/controllers/api/v1/client/ClientLoginController.php' => 'API v1 própria do fork',
+            'application/models/Api_model.php' => 'model da API v1 ajustado pelo fork',
+            'application/libraries/Authorization_Token.php' => 'emissão de token ajustada pelo fork',
+            'application/libraries/REST_Controller.php' => 'controller base da API v1',
+            'application/libraries/Format.php' => 'formatador da API v1',
+            'application/libraries/Refresh_token.php' => 'refresh token da API v1',
+            'application/helpers/api_helper.php' => 'helper da API v1',
+            'application/helpers/security_helper.php' => 'hardening do fork',
+            'application/libraries/Sqltoci.php' => 'conversor de schema do fork',
+            'docs/api-autenticacao.md' => 'documentação de integração do fork',
+            'assets/img/logo-mapos.png' => 'identidade visual MasterTrend',
+            'assets/img/logo-two.png' => 'identidade visual MasterTrend',
+        ];
+    }
+
+    /** @return list<string> */
+    private function ignoredFilesReais(): array
+    {
+        $config = [];
+        (static function () use (&$config) {
+            require APPPATH . 'config/github_updater.php';
+        })();
+
+        $this->assertIsArray($config['ignored_files'], 'ignored_files precisa ser um array.');
+
+        return $config['ignored_files'];
+    }
+
+    public function testConfigDeAtualizacaoProtegeOsCaminhosPersonalizadosDoFork(): void
+    {
+        $ignorados = $this->ignoredFilesReais();
+        $this->assertNotEmpty($ignorados, 'O fork precisa declarar suas proteções.');
+
+        $atualizador = new Github_updater([
+            'raiz' => $this->raiz,
+            'usuario' => 'dono',
+            'repositorio' => 'mapos',
+            'versao_atual' => '5.3.4',
+            'prereleases' => false,
+            'ignorados' => $ignorados,
+        ]);
+
+        foreach ($this->caminhosPersonalizadosDoFork() as $caminho => $motivo) {
+            $this->assertTrue($atualizador->protegido($caminho), "Não protegido: {$caminho} ({$motivo}).");
+        }
+    }
+
+    public function testIgnoredFilesDoForkSaoEspecificosENaoBloqueiamOCodigo(): void
+    {
+        $ignorados = $this->ignoredFilesReais();
+
+        foreach ($ignorados as $padrao) {
+            $this->assertIsString($padrao);
+            $this->assertNotSame('', trim($padrao));
+            $this->assertTrue(str_contains($padrao, '/') || str_contains($padrao, '.'), "Padrão largo demais: {$padrao}.");
+            $this->assertLessThan(3, substr_count($padrao, '*'), "Padrão com curinga demais: {$padrao}.");
+        }
+
+        // O código do atualizador e os arquivos de versão precisam continuar
+        // atualizáveis; uma trava aqui impediria qualquer atualização futura.
+        $atualizador = new Github_updater([
+            'raiz' => $this->raiz,
+            'usuario' => 'dono',
+            'repositorio' => 'mapos',
+            'versao_atual' => '5.3.4',
+            'prereleases' => false,
+            'ignorados' => $ignorados,
+        ]);
+        foreach ([
+            'application/libraries/Github_updater.php',
+            'application/controllers/Mapos.php',
+            'application/views/mapos/atualizacao.php',
+            'application/config/config.php',
+            'application/helpers/general_helper.php',
+            'application/core/MY_Controller.php',
+            'tests/Unit/AtualizadorTest.php',
+            'composer.lock',
+        ] as $caminho) {
+            $this->assertFalse($atualizador->protegido($caminho), "A proteção trava atualizações em {$caminho}.");
+        }
+    }
+
+    public function testLimpezaDeObsoletosPreservaOForkEAindaMoveOMesmoSemLista(): void
+    {
+        $ignorados = $this->ignoredFilesReais();
+        foreach (array_keys($this->caminhosPersonalizadosDoFork()) as $caminho) {
+            $this->arquivoNaRaiz($caminho, 'personalizado');
+        }
+        $this->arquivoNaRaiz('application/controllers/ObsoletoQualquer.php', 'genérico');
+
+        $atualizador = new Github_updater([
+            'raiz' => $this->raiz,
+            'usuario' => 'dono',
+            'repositorio' => 'mapos',
+            'versao_atual' => '6.0.0',
+            'prereleases' => false,
+            'ignorados' => $ignorados,
+        ]);
+        $lista = implode("\n", array_keys($this->caminhosPersonalizadosDoFork())) . "\napplication/controllers/ObsoletoQualquer.php\n";
+        $destino = $this->raiz . '/application/cache/atualizacao/removidos-fork';
+        $resultado = $atualizador->removerObsoletos($lista, $destino);
+
+        $this->assertSame(1, $resultado['movidos'], 'Só o arquivo não protegido sai da raiz.');
+        $this->assertSame(0, $resultado['falhas']);
+        $this->assertFileExists($this->raiz . '/application/controllers/api/v1/ApiController.php');
+        $this->assertFileExists($this->raiz . '/application/helpers/security_helper.php');
+        $this->assertFileExists($this->raiz . '/assets/img/logo-mapos.png');
+        $this->assertFileDoesNotExist($this->raiz . '/application/controllers/ObsoletoQualquer.php');
+        $this->assertSame('genérico', (string) file_get_contents($destino . '/application/controllers/ObsoletoQualquer.php'), 'O obsoleto foi movido, não apagado.');
+        $this->assertSame($destino, $resultado['pasta']);
+    }
 }
