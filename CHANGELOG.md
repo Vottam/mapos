@@ -8,7 +8,15 @@ e [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [5.3.4] - 2026-12-15
 
-Atualizador: a série 5.x recebe a correção estável mais recente antes da v6; a confirmação da migração só é exigida se a API v1 foi usada recentemente; arquivos removidos são guardados em cache recuperável (preservando `.env`, uploads, `install/`, `assets/img` e caminhos configurados). Dependências Guzzle/PSR-7 atualizadas para corrigir advisories do Composer. Sem migrations.
+Atualizador e dependências. Sem migration nem variável nova no `.env`.
+
+### Changed
+- O atualizador oferece primeiro a release estável mais recente da série instalada; a versão principal seguinte aparece quando a série estiver em dia.
+- Na futura transição 5.x → 6.x, a confirmação do guia depende do uso recente da API v1.
+- Arquivos declarados pela release como removidos são movidos para cache recuperável, sem apagar `.env`, uploads, `install/`, `assets/img` nem caminhos ignorados.
+
+### Security
+- Guzzle 7.18.0, PSR-7 2.13.7 e Promises 2.6.2 resolvem advisories identificados no lock oficial.
 
 ## [5.3.3] - 2026-12-01
 
