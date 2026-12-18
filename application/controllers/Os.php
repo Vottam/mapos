@@ -20,6 +20,8 @@ class Os extends MY_Controller
         $this->load->helper(['form', 'os', 'clientes', 'painel']);
         $this->load->model('os_model');
         $this->load->model('equipamentos_model');
+        $this->load->library('email');
+        require_once APPPATH . 'libraries/Email_queue_policy.php';
         $this->data['menuOs'] = 'OS';
     }
 
@@ -433,43 +435,8 @@ class Os extends MY_Controller
             if (is_numeric($id = $this->os_model->add('os', $data, true))) {
                 $this->salvarOuVincularEquipamentoOs($id, $clienteId, $equipamentoData, $equipamentoSelecionado, null, $serialInternoSugerido);
 
-                $this->load->model('mapos_model');
-                $this->load->model('usuarios_model');
+                // Criação inicial não é uma mudança de status já persistida: sem aviso automático.
 
-                $idOs = $id;
-                $os = $this->os_model->getById($idOs);
-                $emitente = $this->mapos_model->getEmitente();
-
-                $tecnico = $this->usuarios_model->getById($os->usuarios_id);
-
-                // Verificar configuração de notificação e whitelist de status
-                if (
-                    $this->data['configuration']['os_notification'] != 'nenhum'
-                    && $this->data['configuration']['email_automatico'] == 1
-                    && $this->deveEnviarEmailAutomaticoPorStatus(null, $os->status)
-                ) {
-                    $remetentes = [];
-                    switch ($this->data['configuration']['os_notification']) {
-                        case 'todos':
-                            array_push($remetentes, $os->email);
-                            array_push($remetentes, $tecnico->email);
-                            array_push($remetentes, $emitente->email);
-                            break;
-                        case 'cliente':
-                            array_push($remetentes, $os->email);
-                            break;
-                        case 'tecnico':
-                            array_push($remetentes, $tecnico->email);
-                            break;
-                        case 'emitente':
-                            array_push($remetentes, $emitente->email);
-                            break;
-                        default:
-                            array_push($remetentes, $os->email);
-                            break;
-                    }
-                    $this->enviarOsPorEmail($idOs, $remetentes, 'Ordem de Serviço - Criada');
-                }
 
                 $this->session->set_flashdata('success', 'OS adicionada com sucesso, você pode adicionar produtos ou serviços a essa OS nas abas de Produtos e Serviços!');
                 log_info('Adicionou uma OS. ID: ' . $id);
@@ -575,6 +542,7 @@ class Os extends MY_Controller
             $os = $this->os_model->getById($this->input->post('idOs'));
             $statusAnterior = $os->status;
             $statusNovo = $this->input->post('status');
+            $statusObservadoAntesPersistencia = (string) $os->status;
             $entregaSomenteStatus = $entregaDeOsFaturada;
             if ($entregaSomenteStatus) {
                 // OS faturada: a retirada só pode mudar o status e a data efetiva.
@@ -592,7 +560,8 @@ class Os extends MY_Controller
             $osTransacaoValida = $osBloqueada !== null;
             if ($osTransacaoValida) {
                 $os = $osBloqueada;
-                $statusAnterior = $os->status;
+                $statusAnterior = $osBloqueada->status;
+                $statusObservadoAntesPersistencia = (string) $osBloqueada->status;
             }
 
             $transacaoOk = false;
@@ -650,32 +619,19 @@ class Os extends MY_Controller
                 $tecnico = $this->usuarios_model->getById($os->usuarios_id);
 
                 // Verificar configuração de notificação e whitelist de status
-                if (
-                    $this->data['configuration']['os_notification'] != 'nenhum'
-                    && $this->data['configuration']['email_automatico'] == 1
-                    && $this->deveEnviarEmailAutomaticoPorStatus($statusAnterior, $statusNovo)
+                $statusPersistido = $this->os_model->getById($idOs);
+                if ($statusPersistido && (string) $statusPersistido->status === (string) $statusNovo
+                    && (string) $statusObservadoAntesPersistencia === (string) $statusAnterior
+                    && Email_queue_policy::automaticStatusAllowed($this->data['configuration'], (string) $statusAnterior, (string) $statusNovo)
                 ) {
-                    $remetentes = [];
-                    switch ($this->data['configuration']['os_notification']) {
-                        case 'todos':
-                            array_push($remetentes, $os->email);
-                            array_push($remetentes, $tecnico->email);
-                            array_push($remetentes, $emitente->email);
-                            break;
-                        case 'cliente':
-                            array_push($remetentes, $os->email);
-                            break;
-                        case 'tecnico':
-                            array_push($remetentes, $tecnico->email);
-                            break;
-                        case 'emitente':
-                            array_push($remetentes, $emitente->email);
-                            break;
-                        default:
-                            array_push($remetentes, $os->email);
-                            break;
-                    }
-                    $this->enviarOsPorEmail($idOs, $remetentes, 'Ordem de Serviço - Editada');
+                    $remetentes = Email_queue_policy::recipients(
+                        $this->data['configuration'],
+                        $os->email ?? null,
+                        $tecnico->email ?? null,
+                        $emitente->email ?? null
+                    );
+                    $eventId = bin2hex(random_bytes(16));
+                    $this->notificarStatusOSUmaVez((int) $idOs, (string) $statusNovo, $remetentes, $eventId, $emitente);
                 }
 
                 $this->session->set_flashdata('success', 'Os editada com sucesso!');
@@ -2197,45 +2153,56 @@ class Os extends MY_Controller
         }
     }
 
-    private function obterListaStatusEmailAutomatico()
+    private function obterListaStatusEmailAutomatico(): array
     {
-        $fallback = ['Orçamento', 'Finalizado', 'Faturado'];
-        $config = $this->data['configuration']['os_email_statuses']
-            ?? $this->data['configuration']['os_status_email_notify_list']
-            ?? null;
-        $lista = is_array($config) ? $config : json_decode((string) $config, true);
-
-        if (!is_array($lista)) {
-            return $fallback;
-        }
-
-        $lista = array_values(array_filter(array_map('trim', $lista), static function ($status) {
-            return $status !== '';
-        }));
-
-        return empty($lista) ? $fallback : $lista;
+        return Email_queue_policy::selectedStatuses(
+            $this->data['configuration']['os_email_statuses']
+                ?? $this->data['configuration']['os_status_email_notify_list']
+                ?? null
+        );
     }
 
-    private function statusPermiteEmailAutomatico($status)
+    private function statusPermiteEmailAutomatico($status): bool
     {
-        if (! is_string($status) || trim($status) === '') {
-            return false;
-        }
-
-        return in_array(trim($status), $this->obterListaStatusEmailAutomatico(), true);
+        return is_string($status) && in_array(trim($status), $this->obterListaStatusEmailAutomatico(), true);
     }
 
-    private function deveEnviarEmailAutomaticoPorStatus($statusAnterior, $statusNovo)
+    private function deveEnviarEmailAutomaticoPorStatus($statusAnterior, $statusNovo): bool
     {
-        if (! $this->statusPermiteEmailAutomatico($statusNovo)) {
-            return false;
-        }
+        return Email_queue_policy::automaticStatusAllowed(
+            $this->data['configuration'] ?? [],
+            $statusAnterior === null ? null : (string) $statusAnterior,
+            (string) $statusNovo
+        );
+    }
 
-        if ($statusAnterior === null) {
-            return true;
+    /**
+     * Called only after the OS transaction commits. This synchronous attempt
+     * writes a terminal audit claim first and never uses email_queue.
+     */
+    private function notificarStatusOSUmaVez(int $osId, string $status, array $remetentes, string $eventId, $emitente): void
+    {
+        $dados = [
+            'result' => $this->os_model->getById($osId),
+            'produtos' => $this->os_model->getProdutos($osId),
+            'servicos' => $this->os_model->getServicos($osId),
+            'emitente' => $emitente,
+        ];
+        $html = $this->load->view('os/emails/os', $dados, true);
+        $this->load->library('email');
+        foreach ($remetentes as $recipient) {
+            $key = Email_queue_policy::eventKey($osId, $status, $recipient);
+            $messageId = '<mapos-status-' . $eventId . '-' . substr($key, 0, 12) . '@status.invalid>';
+            $this->email->send_status_notice_once([
+                'idempotency_key' => $key,
+                'os_id' => $osId,
+                'status' => $status,
+                'to' => $recipient,
+                'body' => $html,
+                'message_id' => $messageId,
+                'headers' => ['From' => $emitente->email, 'Subject' => 'Ordem de Serviço - Editada', 'Return-Path' => ''],
+            ]);
         }
-
-        return trim((string) $statusAnterior) !== trim((string) $statusNovo);
     }
 
     private function enviarOsPorEmail($idOs, $remetentes, $assunto)

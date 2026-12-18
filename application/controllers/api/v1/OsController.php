@@ -10,6 +10,7 @@ class OsController extends REST_Controller
     {
         parent::__construct();
 
+        require_once APPPATH . 'libraries/Email_queue_policy.php';
         $this->load->model('os_model');
         $this->load->model('Api_model');
         $this->load->helper('os');
@@ -151,39 +152,6 @@ class OsController extends REST_Controller
         ]);
 
         if (is_numeric($id = $this->os_model->add('os', $data, true))) {
-            $this->load->model('mapos_model');
-            $this->load->model('usuarios_model');
-
-            $idOs = $id;
-            $os = $this->os_model->getById($idOs);
-            $emitente = $this->mapos_model->getEmitente();
-            $tecnico = $this->usuarios_model->getById($os->usuarios_id);
-
-            // Verificar configuração de notificação
-            if ($this->getConfig('os_notification') != 'nenhum' && $this->getConfig('email_automatico') == 1) {
-                $remetentes = [];
-                switch ($this->getConfig('os_notification')) {
-                    case 'todos':
-                        array_push($remetentes, $os->email);
-                        array_push($remetentes, $tecnico->email);
-                        array_push($remetentes, $emitente->email);
-                        break;
-                    case 'cliente':
-                        array_push($remetentes, $os->email);
-                        break;
-                    case 'tecnico':
-                        array_push($remetentes, $tecnico->email);
-                        break;
-                    case 'emitente':
-                        array_push($remetentes, $emitente->email);
-                        break;
-                    default:
-                        array_push($remetentes, $os->email);
-                        break;
-                }
-                $this->enviarOsPorEmail($idOs, $remetentes, 'Ordem de Serviço - Criada');
-            }
-
             $this->log_app('Adicionou uma OS. ID: ' . $id);
 
             $this->response([
@@ -282,6 +250,28 @@ class OsController extends REST_Controller
             }
             $this->db->trans_commit();
 
+            require_once APPPATH . 'libraries/Email_queue_policy.php';
+            $statusPersistido = $this->os_model->getById((int) $id);
+            if ($statusPersistido && trim((string) $statusPersistido->status) === trim($statusNovo)
+                && Email_queue_policy::automaticStatusAllowed(
+                ['email_automatico' => $this->getConfig('email_automatico'), 'os_notification' => $this->getConfig('os_notification'), 'os_email_statuses' => $this->getConfig('os_email_statuses')],
+                $statusAnterior,
+                $statusNovo
+            )) {
+                $this->load->model('mapos_model');
+                $this->load->model('usuarios_model');
+                $osAtual = $this->os_model->getById($id);
+                $emitenteAtual = $this->mapos_model->getEmitente();
+                $tecnicoAtual = $this->usuarios_model->getById($osAtual->usuarios_id);
+                $destinatarios = Email_queue_policy::recipients(
+                    ['os_notification' => $this->getConfig('os_notification')],
+                    $osAtual->email ?? null,
+                    $tecnicoAtual->email ?? null,
+                    $emitenteAtual->email ?? null
+                );
+                $this->enviarOsStatusUmaVez($id, $statusNovo, $destinatarios, $emitenteAtual);
+            }
+
             $this->load->model('mapos_model');
             $this->load->model('usuarios_model');
 
@@ -290,30 +280,7 @@ class OsController extends REST_Controller
             $emitente = $this->mapos_model->getEmitente();
             $tecnico = $this->usuarios_model->getById($os->usuarios_id);
 
-            // Verificar configuração de notificação
-            if ($this->getConfig('os_notification') != 'nenhum' && $this->getConfig('email_automatico') == 1) {
-                $remetentes = [];
-                switch ($this->getConfig('os_notification')) {
-                    case 'todos':
-                        array_push($remetentes, $os->email);
-                        array_push($remetentes, $tecnico->email);
-                        array_push($remetentes, $emitente->email);
-                        break;
-                    case 'cliente':
-                        array_push($remetentes, $os->email);
-                        break;
-                    case 'tecnico':
-                        array_push($remetentes, $tecnico->email);
-                        break;
-                    case 'emitente':
-                        array_push($remetentes, $emitente->email);
-                        break;
-                    default:
-                        array_push($remetentes, $os->email);
-                        break;
-                }
-                $this->enviarOsPorEmail($idOs, $remetentes, 'Ordem de Serviço - Criada');
-            }
+            // Criação de OS não é transição de status; avisos automáticos não se aplicam.
 
             $this->log_app('Alterou uma OS. ID: ' . $id);
 
@@ -1065,6 +1032,31 @@ class OsController extends REST_Controller
         }
 
         return true;
+    }
+
+    private function enviarOsStatusUmaVez(int $osId, string $status, array $recipients, $issuer): void
+    {
+        if (! isset($issuer->email)) return;
+        $data = [
+            'result' => $this->os_model->getById($osId),
+            'produtos' => $this->os_model->getProdutos($osId),
+            'servicos' => $this->os_model->getServicos($osId),
+            'emitente' => $issuer,
+        ];
+        $body = $this->load->view('os/emails/os', $data, true);
+        $this->load->library('email');
+        foreach ($recipients as $recipient) {
+            $key = Email_queue_policy::eventKey($osId, $status, $recipient);
+            $this->email->send_status_notice_once([
+                'idempotency_key' => $key,
+                'os_id' => $osId,
+                'status' => $status,
+                'to' => $recipient,
+                'body' => $body,
+                'message_id' => '<mapos-status-' . substr($key, 0, 32) . '@status.invalid>',
+                'headers' => ['From' => $issuer->email, 'Subject' => 'Ordem de Serviço - Editada', 'Return-Path' => ''],
+            ]);
+        }
     }
 
     private function devolucaoEstoque($id)

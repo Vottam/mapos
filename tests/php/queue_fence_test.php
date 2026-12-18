@@ -3,10 +3,20 @@
 declare(strict_types=1);
 
 /**
- * Isolated queue_fence tests.
+ * Isolated queue_fence tests (candidato 5.3.4 + adendo K4_MAPOS_534).
  *
  * This harness stubs CodeIgniter's DB and SMTP parent class. It never opens a
  * socket and uses only a temporary copy of the candidate library/config.
+ *
+ * Contract under test:
+ *  - missing/invalid/inconsistent fence: fail-closed, zero SMTP, zero mutation;
+ *  - valid fence but NO enabled generation: nothing dispatches (the candidate
+ *    worker only ever sees individually claimed transactional rows);
+ *  - activated generation: only rows above the fence AND above the generation
+ *    epoch, created after activation, non-automatic and queued are claimed and
+ *    sent exactly once; the legacy block (id <= resume_after_id) stays frozen;
+ *  - retry never reopens `sending`, indeterminate or automatic records;
+ *  - automatic status-notice rows (source='automatic') are never dispatchable.
  */
 
 final class FakeResult
@@ -22,6 +32,11 @@ final class FakeResult
     {
         return $this->rows === [] ? null : (object) $this->rows[0];
     }
+
+    public function num_rows(): int
+    {
+        return count($this->rows);
+    }
 }
 
 final class FakeLoader
@@ -33,23 +48,29 @@ final class FakeDB
 {
     public string $database = 'isolated_queue_fence';
     private array $rows;
+    private array $generations;
+    private array $attempts = [];
     private int $autoIncrement;
     private array $where = [];
     private array $orWhere = [];
     private array $set = [];
     private ?string $fromTable = null;
+    private bool $schemaColumns;
+    private int $affected = 0;
 
-    public function __construct(array $rows, int $autoIncrement)
+    public function __construct(array $rows, int $autoIncrement, array $generations = [], bool $schemaColumns = true)
     {
         $this->rows = $rows;
         $this->autoIncrement = $autoIncrement;
+        $this->generations = $generations;
+        $this->schemaColumns = $schemaColumns;
     }
 
     public function where(string $key, mixed $value = null): self
     {
         if ($value === null) {
             $this->where[] = ['raw', $key];
-        } elseif (preg_match('/^(.*) (<=|>=|<>|=|<|>)$/', $key, $match)) {
+        } elseif (preg_match('/^(.*) (<=|>=|<>|!=|=|<|>)$/', $key, $match)) {
             $this->where[] = ['op', trim($match[1]), $match[2], $value];
         } else {
             $this->where[] = ['eq', $key, $value];
@@ -77,9 +98,27 @@ final class FakeDB
         return $this;
     }
 
-    public function limit(int $limit): self
+    public function order_by(string $col, string $dir = 'asc'): self
     {
         return $this;
+    }
+
+    public function limit(int $limit, int $offset = 0): self
+    {
+        return $this;
+    }
+
+    public function field_exists(string $field, string $table): bool
+    {
+        return $this->schemaColumns && in_array($field, [
+            'created_at', 'message_id', 'attempts', 'os_id', 'event',
+            'idempotency_key', 'source', 'delivery_state', 'generation_id', 'retry_at',
+        ], true);
+    }
+
+    public function table_exists(string $table): bool
+    {
+        return $this->schemaColumns && in_array($table, ['email_queue_generations', 'email_queue_attempts'], true);
     }
 
     public function count_all_results(string $table): int
@@ -95,6 +134,11 @@ final class FakeDB
         $table ??= $this->fromTable;
         if ($table === 'information_schema.TABLES') {
             $result = new FakeResult([['AUTO_INCREMENT' => $this->autoIncrement]]);
+        } elseif ($table === 'email_queue_generations') {
+            $enabled = array_values(array_filter($this->generations, fn (array $g): bool => (int) $g['enabled'] === 1));
+            $result = new FakeResult($enabled === [] ? [] : [end($enabled)]);
+        } elseif ($table === 'email_queue_attempts') {
+            $result = new FakeResult($this->attempts);
         } else {
             $rows = array_filter($this->rows, fn (array $row): bool => $this->matches($row));
             $result = new FakeResult(array_values($rows));
@@ -111,13 +155,22 @@ final class FakeDB
         return $this;
     }
 
-    public function update(string $table): bool
+    public function update(string $table, ?array $data = null): bool
     {
+        $changes = $data ?? $this->set;
+        $this->affected = 0;
+        if ($table === 'email_queue_attempts') {
+            $this->affected = $this->attempts === [] ? 0 : 1;
+            $this->reset();
+
+            return true;
+        }
         foreach ($this->rows as &$row) {
             if ($this->matches($row)) {
-                foreach ($this->set as $key => $value) {
+                foreach ($changes as $key => $value) {
                     $row[$key] = $value;
                 }
+                $this->affected++;
             }
         }
         unset($row);
@@ -125,6 +178,51 @@ final class FakeDB
 
         return true;
     }
+
+    public function insert(string $table, array $data): bool
+    {
+        if ($table === 'email_queue_attempts') {
+            $data['id'] = count($this->attempts) + 1;
+            $this->attempts[] = $data;
+        }
+
+        return true;
+    }
+
+    public function query(string $sql, array $binds = []): FakeResult
+    {
+        if (str_contains($sql, "UPDATE email_queue SET status='sending'")) {
+            [$now, $id, $generation, $fence, $epoch, $activatedAt] = $binds;
+            $this->affected = 0;
+            foreach ($this->rows as &$row) {
+                if ((int) $row['id'] === (int) $id && ($row['status'] ?? '') === 'pending'
+                    && ($row['delivery_state'] ?? 'queued') === 'queued' && ($row['source'] ?? '') !== 'automatic'
+                    && (int) ($row['generation_id'] ?? -1) === (int) $generation && (int) $row['id'] > (int) $fence
+                    && (int) $row['id'] > (int) $epoch && ($row['created_at'] ?? '') >= $activatedAt) {
+                    $row['status'] = 'sending';
+                    $row['delivery_state'] = 'in_flight';
+                    $row['attempts'] = (int) ($row['attempts'] ?? 0) + 1;
+                    $row['date'] = $now;
+                    $this->affected++;
+                }
+            }
+            unset($row);
+
+            return new FakeResult([]);
+        }
+
+        return new FakeResult([]);
+    }
+
+    public function affected_rows(): int
+    {
+        return $this->affected;
+    }
+
+    public function trans_begin(): void {}
+    public function trans_commit(): void {}
+    public function trans_rollback(): void {}
+    public function trans_status(): bool { return true; }
 
     public function rows(): array
     {
@@ -171,10 +269,11 @@ final class FakeDB
         return match ($operator) {
             '=' => (string) $left === (string) $right,
             '>' => (int) $left > (int) $right,
-            '>=' => (int) $left >= (int) $right,
+            '>=' => (string) $left >= (string) $right,
             '<' => (string) $left < (string) $right,
             '<=' => (int) $left <= (int) $right,
             '<>' => (string) $left !== (string) $right,
+            '!=' => (string) $left !== (string) $right,
             default => false,
         };
     }
@@ -236,11 +335,6 @@ function log_message(string $level, string $message): void
     $GLOBALS['QUEUE_LOG'][] = [$level, $message];
 }
 
-function json_decode_legacy(?string $value): mixed
-{
-    return json_decode((string) $value, true) ?? [];
-}
-
 function fail(string $message): never
 {
     fwrite(STDERR, "FAIL {$message}\n");
@@ -278,21 +372,40 @@ if (!defined('APPPATH')) define('APPPATH', $tmp.'/application/');
 
 require $tmp.'/application/libraries/MY_Email.php';
 
+$mk = static fn (array $row): array => $row + [
+    'cc' => '', 'bcc' => '', 'headers' => '{}', 'source' => 'transactional',
+    'delivery_state' => 'legacy', 'generation_id' => null, 'created_at' => null,
+    'attempts' => 0, 'retry_at' => null,
+];
 $baseRows = [
-    ['id' => 318, 'status' => 'failed', 'date' => '2026-05-28 13:24:10', 'to' => 'qa@example.invalid', 'cc' => '', 'bcc' => '', 'message' => 'old failed', 'headers' => '{}'],
-    ['id' => 319, 'status' => 'failed', 'date' => '2026-05-28 16:18:10', 'to' => 'qa@example.invalid', 'cc' => '', 'bcc' => '', 'message' => 'old failed', 'headers' => '{}'],
-    ['id' => 427, 'status' => 'failed', 'date' => '2026-09-29 02:52:01', 'to' => 'qa@example.invalid', 'cc' => '', 'bcc' => '', 'message' => 'quarantined failed', 'headers' => '{}'],
-    ['id' => 450, 'status' => 'pending', 'date' => '2026-10-29 01:00:00', 'to' => 'qa@example.invalid', 'cc' => '', 'bcc' => '', 'message' => 'new pending 1', 'headers' => '{}'],
-    ['id' => 451, 'status' => 'pending', 'date' => '2026-10-29 01:01:00', 'to' => 'qa@example.invalid', 'cc' => '', 'bcc' => '', 'message' => 'new pending 2', 'headers' => '{}'],
-    ['id' => 453, 'status' => 'sending', 'date' => '2026-10-19 11:24:12', 'to' => 'qa@example.invalid', 'cc' => '', 'bcc' => '', 'message' => 'new sending', 'headers' => '{}'],
-    ['id' => 454, 'status' => 'failed', 'date' => '2026-10-29 01:02:00', 'to' => 'qa@example.invalid', 'cc' => '', 'bcc' => '', 'message' => 'new failed', 'headers' => '{}'],
+    $mk(['id' => 318, 'status' => 'failed', 'date' => '2026-05-28 13:24:10', 'to' => 'qa@example.invalid', 'message' => 'old failed']),
+    $mk(['id' => 319, 'status' => 'failed', 'date' => '2026-05-28 16:18:10', 'to' => 'qa@example.invalid', 'message' => 'old failed']),
+    $mk(['id' => 427, 'status' => 'failed', 'date' => '2026-09-29 02:52:01', 'to' => 'qa@example.invalid', 'message' => 'quarantined failed']),
+    $mk(['id' => 450, 'status' => 'pending', 'date' => '2026-10-29 01:00:00', 'to' => 'qa@example.invalid', 'message' => 'new pending 1',
+         'delivery_state' => 'queued', 'generation_id' => 1, 'created_at' => '2026-10-29 01:00:00']),
+    $mk(['id' => 451, 'status' => 'pending', 'date' => '2026-10-29 01:01:00', 'to' => 'qa@example.invalid', 'message' => 'new pending 2',
+         'delivery_state' => 'queued', 'generation_id' => 1, 'created_at' => '2026-10-29 01:01:00']),
+    $mk(['id' => 453, 'status' => 'sending', 'date' => '2026-10-19 11:24:12', 'to' => 'qa@example.invalid', 'message' => 'new sending',
+         'delivery_state' => 'in_flight', 'generation_id' => 1, 'created_at' => '2026-10-19 11:24:12', 'attempts' => 1]),
+    $mk(['id' => 454, 'status' => 'failed', 'date' => '2026-10-29 01:02:00', 'to' => 'qa@example.invalid', 'message' => 'new failed indeterminate',
+         'delivery_state' => 'indeterminate', 'generation_id' => 1, 'created_at' => '2026-10-29 01:02:00', 'attempts' => 1]),
+    $mk(['id' => 455, 'status' => 'failed', 'date' => '2026-10-29 01:03:00', 'to' => 'qa@example.invalid', 'message' => 'failed retryable',
+         'delivery_state' => 'retryable_pre_acceptance', 'generation_id' => 1, 'created_at' => '2026-10-29 01:03:00',
+         'attempts' => 1, 'retry_at' => '2020-01-01 00:00:00']),
 ];
 
-if ($scenario === 'missing' || $scenario === 'invalid') {
-    $db = new FakeDB($baseRows, 466);
+$generation = [['id' => 1, 'activated_at' => '2026-10-29 00:00:00', 'activation_epoch' => 449, 'enabled' => 1, 'created_by' => 'test']];
+
+function fresh_ctx(FakeDB $db): void
+{
     $GLOBALS['CI_INSTANCE'] = (object) ['db' => $db, 'load' => new FakeLoader()];
     $GLOBALS['QUEUE_LOG'] = [];
     CI_Email::$sendCount = 0;
+}
+
+if ($scenario === 'missing' || $scenario === 'invalid') {
+    $db = new FakeDB($baseRows, 466, $generation);
+    fresh_ctx($db);
     $email = new MY_Email();
     $before = $db->rows();
     $email->send_queue();
@@ -301,31 +414,47 @@ if ($scenario === 'missing' || $scenario === 'invalid') {
     assert_true($db->rows() === $before, 'fail-closed must not mutate queue rows');
 } elseif ($scenario === 'legacy-mismatch') {
     $rows = $baseRows;
-    $rows[] = ['id' => 323, 'status' => 'pending', 'date' => '2026-06-02 16:33:56', 'to' => 'qa@example.invalid', 'cc' => '', 'bcc' => '', 'message' => 'legacy pending', 'headers' => '{}'];
-    $db = new FakeDB($rows, 466);
-    $GLOBALS['CI_INSTANCE'] = (object) ['db' => $db, 'load' => new FakeLoader()];
-    $GLOBALS['QUEUE_LOG'] = [];
-    CI_Email::$sendCount = 0;
+    $rows[] = $mk(['id' => 323, 'status' => 'pending', 'date' => '2026-06-02 16:33:56', 'to' => 'qa@example.invalid', 'message' => 'legacy pending']);
+    $db = new FakeDB($rows, 466, $generation);
+    fresh_ctx($db);
     $email = new MY_Email();
     $before = $db->rows();
     $email->send_queue();
     assert_true(CI_Email::$sendCount === 0, 'legacy mismatch must block sending');
     assert_true($db->rows() === $before, 'legacy mismatch must not mutate rows');
 } elseif ($scenario === 'auto-increment') {
-    $db = new FakeDB($baseRows, 427);
-    $GLOBALS['CI_INSTANCE'] = (object) ['db' => $db, 'load' => new FakeLoader()];
-    $GLOBALS['QUEUE_LOG'] = [];
-    CI_Email::$sendCount = 0;
+    $db = new FakeDB($baseRows, 427, $generation);
+    fresh_ctx($db);
     $email = new MY_Email();
     $before = $db->rows();
     $email->send_queue();
     assert_true(CI_Email::$sendCount === 0, 'invalid AUTO_INCREMENT must block sending');
     assert_true($db->rows() === $before, 'invalid AUTO_INCREMENT must not mutate rows');
+} elseif ($scenario === 'no-generation') {
+    // Adendo contract: valid fence WITHOUT an enabled generation dispatches
+    // nothing — no durable delivery path exists for status notices.
+    $db = new FakeDB($baseRows, 466, []);
+    fresh_ctx($db);
+    $email = new MY_Email();
+    $before = $db->rows();
+    $email->send_queue();
+    $email->retry_queue();
+    assert_true(CI_Email::$sendCount === 0, 'no enabled generation must block dispatch');
+    assert_true($db->rows() === $before, 'no enabled generation must not mutate rows');
+} elseif ($scenario === 'schema-drift') {
+    // Pre-migration schema (no created_at/generation_id columns): the worker
+    // must refuse to run instead of crashing or dispatching.
+    $db = new FakeDB($baseRows, 466, $generation, false);
+    fresh_ctx($db);
+    $email = new MY_Email();
+    $before = $db->rows();
+    $email->send_queue();
+    $email->retry_queue();
+    assert_true(CI_Email::$sendCount === 0, 'missing schema must block dispatch');
+    assert_true($db->rows() === $before, 'missing schema must not mutate rows');
 } elseif ($scenario === 'valid') {
-    $db = new FakeDB($baseRows, 466);
-    $GLOBALS['CI_INSTANCE'] = (object) ['db' => $db, 'load' => new FakeLoader()];
-    $GLOBALS['QUEUE_LOG'] = [];
-    CI_Email::$sendCount = 0;
+    $db = new FakeDB($baseRows, 466, $generation);
+    fresh_ctx($db);
     $email = new MY_Email();
     $email->send_queue();
     $email->send_queue();
@@ -339,14 +468,29 @@ if ($scenario === 'missing' || $scenario === 'invalid') {
     $email->retry_queue();
     $rows = $db->rows();
     foreach ($rows as $row) $byId[$row['id']] = $row;
-    assert_true($byId[453]['status'] === 'pending', 'expired sending row above fence must be retryable');
-    assert_true($byId[454]['status'] === 'pending', 'new failed row above fence must remain retryable');
+    assert_true($byId[453]['status'] === 'sending' && $byId[453]['delivery_state'] === 'in_flight', 'retry must never reopen an in-flight sending row');
+    assert_true($byId[454]['status'] === 'failed' && $byId[454]['delivery_state'] === 'indeterminate', 'retry must never reopen indeterminate outcomes');
+    assert_true($byId[455]['status'] === 'pending' && $byId[455]['delivery_state'] === 'queued', 'only explicit retryable_pre_acceptance failed rows may return to queued');
+    $beforeThird = CI_Email::$sendCount;
+    $email->retry_queue();
     $email->send_queue();
     $rows = $db->rows();
     foreach ($rows as $row) $byId[$row['id']] = $row;
-    assert_true($byId[453]['status'] === 'sent' && $byId[454]['status'] === 'sent', 'expired sending and failed rows remain eligible after retry release');
-    assert_true(CI_Email::$sendCount === 4, 'two pending rows plus expired sending and failed rows may use the isolated sink');
-    assert_true($byId[427]['status'] === 'failed', 'failed row at fence must remain frozen');
+    assert_true(CI_Email::$sendCount === $beforeThird + 1, 'released retryable row dispatched once');
+    assert_true($byId[455]['status'] === 'sent', 'retryable row sent after claim');
+    // an automatic status-notice row must never be selectable by the worker
+    $db2 = new FakeDB(array_merge($baseRows, [
+        $mk(['id' => 460, 'status' => 'pending', 'date' => '2026-10-29 02:00:00', 'to' => 'qa@example.invalid',
+             'message' => 'automatic status notice', 'source' => 'automatic', 'delivery_state' => 'queued',
+             'generation_id' => 1, 'created_at' => '2026-10-29 02:00:00']),
+    ]), 466, $generation);
+    fresh_ctx($db2);
+    $email2 = new MY_Email();
+    $email2->send_queue();
+    $rows2 = [];
+    foreach ($db2->rows() as $row) $rows2[$row['id']] = $row;
+    assert_true(CI_Email::$sendCount === 2, 'automatic-source rows excluded from worker dispatch');
+    assert_true($rows2[460]['status'] === 'pending', 'automatic row untouched by worker');
 } else {
     fail('unknown scenario');
 }

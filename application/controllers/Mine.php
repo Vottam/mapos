@@ -10,6 +10,7 @@ class Mine extends CI_Controller
     {
         parent::__construct();
         $this->load->model('Conecte_model');
+        $this->load->library('email');
         $this->load->helper('Security_helper');
     }
 
@@ -394,8 +395,6 @@ class Mine extends CI_Controller
         $this->pagination->initialize($config);
 
         $data['results'] = $this->Conecte_model->getCobrancas('cobrancas', '*', '', $config['per_page'], $this->uri->segment(3), '', '', $this->session->userdata('cliente_id'));
-        $data['output'] = 'conecte/cobrancas';
-
         $this->load->view('conecte/template', $data);
     }
 
@@ -423,6 +422,10 @@ class Mine extends CI_Controller
 
     public function enviarcobranca()
     {
+        if ($this->input->method() !== 'post') {
+            show_error('Método não permitido.', 405);
+        }
+
         if (! session_id() || ! $this->session->userdata('conectado')) {
             redirect('mine');
         }
@@ -438,8 +441,18 @@ class Mine extends CI_Controller
         }
 
         $this->load->model('cobrancas_model');
-        $this->cobrancas_model->enviarEmail($this->uri->segment(3));
-        $this->session->set_flashdata('success', 'Email adicionado na fila.');
+        $cobranca = $this->cobrancas_model->getById((int) $this->uri->segment(3));
+        if (! $cobranca || (int) $cobranca->clientes_id !== (int) $this->session->userdata('cliente_id')) {
+            $this->session->set_flashdata('error', 'Cobrança não encontrada.');
+            redirect(site_url('mine/cobrancas/'));
+        }
+        try {
+            $this->cobrancas_model->enviarEmail((int) $cobranca->idCobranca);
+            $this->session->set_flashdata('success', 'E-mail adicionado à fila.');
+        } catch (Throwable $e) {
+            log_message('error', 'Falha ao enfileirar cobrança do portal: ' . hash('sha256', $e->getMessage()));
+            $this->session->set_flashdata('error', 'Não foi possível adicionar o e-mail à fila.');
+        }
 
         redirect(site_url('mine/cobrancas/'));
     }
@@ -779,21 +792,30 @@ class Mine extends CI_Controller
             ];
 
             if (is_numeric($id = $this->Conecte_model->add('os', $data, true))) {
-                $this->load->model('mapos_model');
-                $this->load->model('usuarios_model');
-
-                $idOs = $id;
-                $os = $this->Conecte_model->getById($id);
-
-                $remetentes = [];
-                $usuarios = $this->usuarios_model->getAll();
-
-                foreach ($usuarios as $usuario) {
-                    array_push($remetentes, $usuario->email);
+                $responsavel = $this->usuarios_model->getById((int) $data['usuarios_id']);
+                $configRows = $this->db->get('configuracoes')->result();
+                $portalConfig = [];
+                foreach ($configRows as $configRow) $portalConfig[$configRow->config] = $configRow->valor;
+                $destinatarios = Email_queue_policy::portalRecipients($portalConfig, $responsavel->email ?? null);
+                if ($destinatarios !== []) {
+                    $this->load->model('mapos_model');
+                    $this->load->model('os_model');
+                    $osCriada = $this->os_model->getById((int) $id);
+                    $emitente = $this->mapos_model->getEmitente();
+                    if ($emitente && ! empty($emitente->email)) {
+                        $body = $this->load->view('os/emails/os', ['result'=>$osCriada,'produtos'=>[],'servicos'=>[],'emitente'=>$emitente], true);
+                        $this->load->library('email');
+                        $this->load->model('email_model');
+                        foreach ($destinatarios as $recipient) {
+                            $key = Email_queue_policy::eventKey((int) $id, 'Aberto', $recipient);
+                            $this->email->send_status_notice_once([
+                                'idempotency_key'=>$key, 'os_id'=>(int)$id, 'status'=>'Aberto', 'to'=>$recipient,
+                                'body'=>$body, 'message_id'=>'<mapos-portal-'.substr($key,0,32).'@status.invalid>',
+                                'headers'=>['From'=>$emitente->email,'Subject'=>'Nova OS aberta pelo portal #'.(int)$id,'Return-Path'=>''],
+                            ]);
+                        }
+                    }
                 }
-                array_push($remetentes, $os->email);
-
-                $this->enviarOsPorEmail($idOs, $remetentes, 'Nova Ordem de Serviço #' . $idOs . ' - Criada pelo Cliente');
                 $this->session->set_flashdata('success', 'OS adicionada com sucesso!');
                 redirect('mine/detalhesOs/' . $id);
             } else {
@@ -998,7 +1020,7 @@ class Mine extends CI_Controller
         return $this->email_model->add('email_queue', $email);
     }
 
-    private function enviarOsPorEmail($idOs, $remetentes, $assunto)
+    public function enviarOsPorEmail($idOs, $remetentes, $assunto)
     {
         $dados = [];
 
