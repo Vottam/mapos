@@ -942,13 +942,24 @@ class Os extends MY_Controller
                     $compromissoAntes,
                     $compromissoService->hoje()
                 );
-                $this->data['custom_error'] = '<div class="form_error"><p>'
-                    . e('A mudança de ' . trim((string) $statusAnterior) . ' para ' . trim((string) $statusNovo)
-                        . ' exige revisão consciente da promessa: estabeleça uma nova data prometida ou confirme manter a atual. Nenhuma alteração foi gravada.')
-                    . '</p></div>';
+                // HOM-24 — `nova_data` sem data nova é decisão vazia: a data enviada é
+                // igual à promessa vigente (ou não veio). Recusar com a causa específica
+                // evita o laço "confirma → recusa → reabre" que o proprietário relatou.
+                $decisaoNovaDataSemMudanca = $decisaoRevisao === Os_revisao_compromisso_status::DECISAO_NOVA_DATA
+                    && ! $promessaAlteradaNoEnvio;
+                $mensagemRevisao = $decisaoNovaDataSemMudanca
+                    ? 'A nova data informada é igual à promessa vigente'
+                        . (is_array($compromissoAntes) && ! empty($compromissoAntes['data_comprometida'])
+                            ? ' (' . dataBr((string) $compromissoAntes['data_comprometida']) . ')' : '')
+                        . '. Escolha uma data diferente ou confirme manter a data atual. Nenhuma alteração foi gravada.'
+                    : 'A mudança de ' . trim((string) $statusAnterior) . ' para ' . trim((string) $statusNovo)
+                        . ' exige revisão consciente da promessa: estabeleça uma nova data prometida ou confirme manter a atual. Nenhuma alteração foi gravada.';
+                $this->data['custom_error'] = '<div class="form_error"><p>' . e($mensagemRevisao) . '</p></div>';
                 $this->data['revisao_status_pendente'] = true;
                 $this->data['revisao_status_contexto'] = $contextoRevisao;
-                $this->data['negociacao_erro'] = 'Revisão de compromisso obrigatória: decida entre manter a data vigente ou informar uma nova data.';
+                $this->data['negociacao_erro'] = $decisaoNovaDataSemMudanca
+                    ? 'A nova data é igual à promessa vigente: escolha outra data ou confirme manter a data atual.'
+                    : 'Revisão de compromisso obrigatória: decida entre manter a data vigente ou informar uma nova data.';
             }
             // Todo dia envolvido precisa de lock ANTES da transação da OS: o dia da
             // promessa vigente, o dia novo e o dia tocado por urgência.

@@ -114,6 +114,11 @@ function no(nome) {
             add(...c) { c.forEach((x) => this._s.add(x)); },
             remove(...c) { c.forEach((x) => this._s.delete(x)); },
             contains(c) { return this._s.has(c); },
+            toggle(c, forcar) {
+                const quer = forcar === undefined ? !this._s.has(c) : !!forcar;
+                if (quer) { this._s.add(c); } else { this._s.delete(c); }
+                return quer;
+            },
         },
         appendChild(f) { f.parentNode = el; el.children.push(f); return f; },
         setAttribute(k, v) { el._attrs[k] = String(v); if (k === 'open') { el.open = true; } },
@@ -210,7 +215,7 @@ function botao(rotulo) {
 }
 
 /** Monta formulário + diálogo como a view os/formulario.php monta. */
-function montar({ osId = '77', vigente = '2027-12-01', abertos = false, camposOcultos = true, recusa = null, novaData = false } = {}) {
+function montar({ osId = '77', vigente = '2027-12-01', abertos = false, camposOcultos = true, recusa = null, novaData = false, revisao = false } = {}) {
     const data = no('input');
     data.type = 'date';
     data.value = vigente;
@@ -280,7 +285,40 @@ function montar({ osId = '77', vigente = '2027-12-01', abertos = false, camposOc
     bloco.closest = (sel) => (sel === 'form' ? form : null);
     form.appendChild(secao);
 
-    return { form, dialog, secao, bloco, data, doc };
+    // HOM-24 — modo de revisão de etapa: select de status com o status anterior real,
+    // campos ocultos da decisão e, dentro do diálogo, o bloco de contexto e o botão
+    // "Manter a data prometida vigente", exatamente como a view renderiza.
+    let status = null;
+    if (revisao) {
+        status = no('select');
+        status.setAttribute('name', 'status');
+        status.value = 'Aberto';
+        status.dataset.osRevisaoStatus = '1';
+        status.dataset.osStatusAnterior = 'Aberto';
+        form.appendChild(status);
+
+        for (const nome of ['revisao_compromisso_status', 'revisao_compromisso_motivo', 'revisao_compromisso_motivo_chave']) {
+            const oc = oculto(nome);
+            oc.dataset.osRevisaoCampo = nome;
+            form.appendChild(oc);
+        }
+
+        const blocoRevisao = no('div');
+        blocoRevisao.dataset.osRevisaoBloco = '';
+        for (const marca of ['status-anterior', 'status-novo', 'promessa', 'motivo', 'situacao']) {
+            const alvo = no('span');
+            alvo.dataset['osRevisao' + marca.split('-').map((p) => p[0].toUpperCase() + p.slice(1)).join('')] = '';
+            blocoRevisao.appendChild(alvo);
+        }
+        bloco.appendChild(blocoRevisao);
+
+        const manter = botao('Manter a data prometida vigente');
+        manter.dataset.osNegociacaoManter = '';
+        bloco.appendChild(manter);
+        dialog.dataset.revisaoAberta = 'false';
+    }
+
+    return { form, dialog, secao, bloco, data, doc, status };
 }
 
 function iniciar(p) {
@@ -547,4 +585,74 @@ test('R1 o seletor de data do diálogo é uma extensão do campo do formulário'
     seletor.value = '2027-12-29';
     seletor.dispatchEvent(new Event('change'));
     assert.equal(p.data.value, '2027-12-29', 'escolher no modal altera o POST');
+});
+
+// ---------------------------------------------- HOM-24: laço do modal de revisão
+
+test('HOM24 confirmar com a data IGUAL à vigente grava MANTER — nunca nova_data', () => {
+    const p = montar({ revisao: true });
+    iniciar(p);
+    p.status.value = 'Orçamento';
+    p.status.dispatchEvent(new Event('change'));
+    assert.equal(p.dialog.open, true, 'a transição para Orçamento abre a revisão');
+
+    // O operador confirma sem mexer na data: ela continua igual à promessa vigente.
+    p.dialog.querySelector('[data-os-negociacao-confirmar]').dispatchEvent(new Event('click'));
+
+    const decisao = p.form.querySelector('[data-os-revisao-campo="revisao_compromisso_status"]').value;
+    assert.equal(decisao, 'manter', 'data igual à vigente é decisão de MANTER');
+    assert.notEqual(decisao, 'nova_data', 'não pode enviar nova_data sem data nova (era o laço)');
+    assert.equal(p.form._submitTentativas, 1, 'grava uma única vez, sem reabrir o modal');
+    assert.equal(p.data.value, '2027-12-01', 'a promessa vigente permanece intacta');
+    assert.ok(
+        p.form.querySelector('[data-os-revisao-campo="revisao_compromisso_motivo"]').value.length > 0,
+        'a justificativa digitada acompanha a revisão',
+    );
+});
+
+test('HOM24 confirmar com data DIFERENTE segue o fluxo nova_data com trilha completa', () => {
+    const p = montar({ revisao: true, novaData: true });
+    iniciar(p);
+    p.status.value = 'Aguardando Peças';
+    p.status.dispatchEvent(new Event('change'));
+    const bloco = p.dialog.querySelector('[data-os-negociacao]');
+    // HOM-25: a sugestão de motivo precisa APARECER no select (rótulo é o value).
+    assert.equal(bloco.querySelector('[data-os-negociacao-campo="motivo"]').value, 'Necessidade de peça',
+        'motivo sugerido pré-selecionado pelo rótulo');
+    const seletor = bloco.querySelector('[data-os-negociacao-campo="novaData"]');
+    seletor.value = '2027-12-20';
+    seletor.dispatchEvent(new Event('change'));
+    assert.equal(p.data.value, '2027-12-20');
+
+    bloco.querySelector('[data-os-negociacao-campo="tipo"]').value = 'renegociacao';
+    bloco.querySelector('[data-os-negociacao-campo="declaracao"]').value = 'Peça em falta no fornecedor.';
+    bloco.querySelector('[data-os-negociacao-campo="canal"]').value = 'whatsapp';
+    bloco.querySelector('[data-os-negociacao-campo="situacao"][value="cliente_nao_localizado"]').checked = true;
+    p.dialog.querySelector('[data-os-negociacao-confirmar]').dispatchEvent(new Event('click'));
+
+    assert.equal(p.form.querySelector('[data-os-revisao-campo="revisao_compromisso_status"]').value, 'nova_data');
+    assert.equal(p.form._submitTentativas, 1);
+    assert.equal(p.form.querySelector('[data-os-trilha="acordo_cliente"]').value, '', 'sem concordância não há acordo');
+    assert.equal(p.form.querySelector('[data-os-trilha="motivo_renegociacao"]').value, 'Necessidade de peça');
+});
+
+test('HOM25 sugestão de motivo por status destino usa o rótulo do vocabulário', () => {
+    const p = montar({ revisao: true });
+    iniciar(p);
+    p.status.value = 'Orçamento';
+    p.status.dispatchEvent(new Event('change'));
+    const bloco = p.dialog.querySelector('[data-os-negociacao]');
+    assert.equal(bloco.querySelector('[data-os-negociacao-campo="motivo"]').value, 'Aprovação do orçamento / nova etapa');
+    assert.equal(p.form.querySelector('[data-os-revisao-campo="revisao_compromisso_motivo_chave"]').value, 'aprovacao_orcamento',
+        'a chave canônica continua registrada para o histórico');
+});
+
+test('HOM24 revisão sem promessa vigente grava sem_compromisso ao confirmar sem data', () => {
+    const p = montar({ revisao: true, vigente: '' });
+    iniciar(p);
+    p.status.value = 'Orçamento';
+    p.status.dispatchEvent(new Event('change'));
+    p.dialog.querySelector('[data-os-negociacao-manter]').dispatchEvent(new Event('click'));
+    assert.equal(p.form.querySelector('[data-os-revisao-campo="revisao_compromisso_status"]').value, 'sem_compromisso');
+    assert.equal(p.form._submitTentativas, 1);
 });

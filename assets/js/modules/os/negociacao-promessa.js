@@ -127,10 +127,12 @@ export function motivoSugeridoParaStatus(statusNovo) {
     return normalizarStatus(statusNovo) === 'orçamento'
         ? {
             chave: 'aprovacao_orcamento',
+            rotulo: 'Aprovação do orçamento / nova etapa',
             texto: 'Revisão de compromisso ao ingressar na etapa de orçamento (diagnóstico, apresentação e negociação comercial).',
         }
         : {
             chave: 'necessidade_peca',
+            rotulo: 'Necessidade de peça',
             texto: 'Revisão de compromisso ao ingressar em Aguardando Peças (necessidade, aquisição ou espera de componentes).',
         };
 }
@@ -166,6 +168,7 @@ export function montarContextoRevisao({ statusAnterior, statusNovo, vigenteIso, 
         statusNovo: String(statusNovo ?? '').trim(),
         promessaVigente: normalizarData(vigenteIso),
         motivoChave: motivo.chave,
+        motivoRotulo: motivo.rotulo,
         motivoTexto: motivo.texto,
         situacao: situacao.situacao,
         situacaoTexto: situacao.texto,
@@ -446,9 +449,27 @@ export function iniciarNegociacaoPromessa(raiz) {
         // Sugestão de motivo: pré-seleciona a opção canônica correspondente. É
         // SUGESTÃO editável — o operador confirma, altera ou complementa; nada é
         // declarado automaticamente como fato.
+        //
+        // HOM-25: o `<select>` do diálogo usa o RÓTULO como `value` (o POST leva o
+        // texto do motivo, não a chave). Tentar atribuir a chave deixava o select
+        // vazio e a sugestão nunca aparecia — o operador levava "Escolha o motivo da
+        // alteração." ao confirmar. Aqui o rótulo é a primeira tentativa; a chave
+        // continua como reserva para selects que a usem.
         const campoMotivo = dialog.querySelector('[data-os-negociacao-campo="motivo"]');
         if (campoMotivo && contexto?.motivoChave) {
-            campoMotivo.value = contexto.motivoChave;
+            const candidatos = [contexto.motivoRotulo, contexto.motivoChave]
+                .filter((v) => typeof v === 'string' && v !== '');
+            let aplicado = false;
+            for (const candidato of candidatos) {
+                campoMotivo.value = candidato;
+                if (campoMotivo.value === candidato) {
+                    aplicado = true;
+                    break;
+                }
+            }
+            if (!aplicado) {
+                campoMotivo.value = '';
+            }
         }
         if (campoMotivoChaveRevisao && contexto?.motivoChave) {
             campoMotivoChaveRevisao.value = contexto.motivoChave;
@@ -574,6 +595,22 @@ export function iniciarNegociacaoPromessa(raiz) {
         // com o submit; se o servidor recusar, a propria pagina recarrega e recomeca.
         if (enviado) {
             return;
+        }
+        // HOM-24 — no modo de revisão de etapa, confirmar com a data IGUAL à promessa
+        // vigente (ou sem data) NÃO é `nova_data`: é manter a data. O servidor recusa
+        // `nova_data` sem data nova (`decisaoResolve` exige que a promessa tenha
+        // mudado) e reabre o modal — era o laço relatado na homologação: o operador
+        // confirmava, a página voltava com o mesmo diálogo e nada gravava. Aqui a
+        // decisão honesta é gravada pelo mesmo caminho do botão "Manter" (histórico
+        // `revisao_status`, sem renegociação, sem duplicar vaga, sem encerrar a
+        // promessa) e o POST sai uma única vez.
+        if (emModoRevisao) {
+            const dataAlvo = normalizarData(campoData.value);
+            const dataVigente = normalizarData(vigente);
+            if (dataAlvo === null || dataAlvo === dataVigente) {
+                manterPromessa();
+                return;
+            }
         }
         const trilha = lerTrilha(bloco);
         const pendencia = erroDaTrilha(trilha);
@@ -782,6 +819,7 @@ export function iniciarNegociacaoPromessa(raiz) {
                     statusNovo: parsed.status_novo ?? '',
                     promessaVigente: parsed.promessa_vigente ?? null,
                     motivoChave: parsed.motivo_sugerido_chave ?? '',
+                    motivoRotulo: parsed.motivo_sugerido_rotulo ?? '',
                     motivoTexto: parsed.motivo_sugerido_texto ?? '',
                     situacao: parsed.situacao_compromisso ?? '',
                     situacaoTexto: parsed.situacao_descricao ?? '',
