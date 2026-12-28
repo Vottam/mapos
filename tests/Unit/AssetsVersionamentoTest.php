@@ -24,7 +24,7 @@ use PHPUnit\Framework\TestCase;
  */
 final class AssetsVersionamentoTest extends TestCase
 {
-    private const VERSAO = 'mapos-534-terminal-closure-lifecycle-20261224-r4';
+    private const VERSAO = 'mapos-534-hom232425-20261228-r1';
 
     private function raiz(): string
     {

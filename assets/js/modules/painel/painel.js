@@ -14,10 +14,10 @@
 // As bibliotecas saem de assets/vendor e só são carregadas quando a tela tem
 // gráfico ou agenda (o usuário pode não ter permissão para nenhum).
 
-import { lerJson } from '../../lib/dados.js?v=mapos-534-customer-column-width-20261227-r1';
-import { ErroHttp, get as getPadrao } from '../../lib/http.js?v=mapos-534-customer-column-width-20261227-r1';
-import { carregarScript } from '../../lib/script.js?v=mapos-534-customer-column-width-20261227-r1';
-import { mostrarToast } from '../../lib/toast.js?v=mapos-534-customer-column-width-20261227-r1';
+import { lerJson } from '../../lib/dados.js?v=mapos-534-hom232425-20261228-r1';
+import { ErroHttp, get as getPadrao } from '../../lib/http.js?v=mapos-534-hom232425-20261228-r1';
+import { carregarScript } from '../../lib/script.js?v=mapos-534-hom232425-20261228-r1';
+import { mostrarToast } from '../../lib/toast.js?v=mapos-534-hom232425-20261228-r1';
 
 const VENDOR = new URL('../../../vendor/', import.meta.url);
 

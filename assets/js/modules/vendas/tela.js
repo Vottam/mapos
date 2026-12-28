@@ -1,10 +1,10 @@
 // Tela da venda: aproveita o motor de formulários AJAX da OS e coordena os
 // snapshots de garantia editáveis desta página.
 
-import iniciarOsTela, { aplicarTrechos, textoSemHtml } from '../os/tela.js?v=mapos-534-customer-column-width-20261227-r1';
-import { GarantiasPendentes, normalizarDiasGarantia } from './garantias-pendentes.js?v=mapos-534-customer-column-width-20261227-r1';
-import { ErroHttp, post as postPadrao } from '../../lib/http.js?v=mapos-534-customer-column-width-20261227-r1';
-import { mostrarToast } from '../../lib/toast.js?v=mapos-534-customer-column-width-20261227-r1';
+import iniciarOsTela, { aplicarTrechos, textoSemHtml } from '../os/tela.js?v=mapos-534-hom232425-20261228-r1';
+import { GarantiasPendentes, normalizarDiasGarantia } from './garantias-pendentes.js?v=mapos-534-hom232425-20261228-r1';
+import { ErroHttp, post as postPadrao } from '../../lib/http.js?v=mapos-534-hom232425-20261228-r1';
+import { mostrarToast } from '../../lib/toast.js?v=mapos-534-hom232425-20261228-r1';
 
 const ROTULOS = {
     salvo: 'SALVO',
