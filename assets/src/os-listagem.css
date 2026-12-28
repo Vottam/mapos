@@ -122,6 +122,27 @@
  * coluna mais importante da tabela, a rolagem é a escolha correta, e é
  * exatamente o que a diretriz de responsividade pede para resoluções
  * reduzidas. */
+/* HOM-23 (2026-12-28) — fonte adaptativa à largura REAL do container.
+ *
+ * Defeito homologado: em 1649px com o menu expandido a tabela parava em 1312px
+ * dentro de uma seção de 1349px (sobra à direita) e, com o menu recolhido, a
+ * sobra chegava a 212px. O proprietário pediu tabela ocupando TODA a largura
+ * útil, com fonte adaptativa à largura real do container (12,5–13px em 1649px
+ * expandido e ~13,57px ou melhor recolhido).
+ *
+ * `--os-tabela-fonte` deriva de `100cqw` (largura real da seção .os-listagem,
+ * o query container), com piso de 12px — o tamanho homologado das larguras
+ * estreitas — e teto de 17px. Todas as larguras de coluna passam a ser
+ * múltiplos dessa fonte; a soma dos multiplicadores das 14 colunas padrão é
+ * 107,92, então a tabela mede `107,92 × fonte`, ou seja, a largura útil menos
+ * 2px. A proporção 12px→1312px foi escalada por 0,98708 (1,3% mais estreita em
+ * cada coluna): é exatamente o que permite a fonte de 12,5px caber em 1349px
+ * sem rolagem horizontal, mantendo a relação entre caixa e texto em cada
+ * coluna. */
+.os-listagem-tabela {
+  --os-tabela-fonte: clamp(0.75rem, calc((100cqw - 2px) * 0.009266), 1.0625rem);
+}
+
 .os-listagem-tabela > table {
   width: 100% !important;
   min-width: 70rem !important;
@@ -136,7 +157,7 @@
  * ------------------------------------------------------------------------- */
 .os-listagem-tabela :is(th, td) {
   padding: 0.1875rem 0.1875rem !important;
-  font-size: 0.75rem !important;
+  font-size: var(--os-tabela-fonte) !important;
   line-height: 1.25 !important;
   box-sizing: border-box;
   vertical-align: middle;
@@ -150,7 +171,7 @@
  * GARANTIA" ou "VALOR LÍQUIDO" não produza um degrau em relação a "STATUS". */
 .os-listagem-tabela thead th {
   padding-block: 0.25rem !important;
-  font-size: 0.6875rem !important;
+  font-size: calc(var(--os-tabela-fonte) * 0.9167) !important;
   line-height: 1.15 !important;
   height: 2rem !important;
   letter-spacing: 0 !important;
@@ -194,7 +215,7 @@
    * os badges de garantia ocuparem 24,8px de altura e a linha da tabela chegar
    * a 54,6px. Aqui o badge é compactado de forma uniforme: 11px, respiro
    * vertical mínimo e line-height contido. */
-  font-size: 0.6875rem !important;
+  font-size: calc(var(--os-tabela-fonte) * 0.9167) !important;
   line-height: 1.3 !important;
   padding-block: 0.0625rem !important;
   padding-inline: 0.25rem !important;
@@ -452,7 +473,7 @@ html[data-theme="dark"] .os-entrega-indicador--legado {
 .os-listagem-tabela td.os-col-garantia,
 .os-listagem-tabela td.os-col-financeiro {
   white-space: nowrap !important;
-  font-size: 0.75rem !important;
+  font-size: var(--os-tabela-fonte) !important;
 }
 
 /* Redundante de propósito: o cabeçalho NUNCA herda nowrap das regras de coluna
@@ -547,18 +568,41 @@ html[data-theme="dark"] .os-entrega-indicador--legado {
  * `min-width: 70rem` garantindo o piso e a rolagem horizontal aprovada em 1366px).
  * Assim 1440px continua sem rolagem, como homologado. */
 @container os-tabela (min-width: 82rem) {
+  /* HOM-23: com a fonte derivada da largura do container a tabela mede a
+   * largura útil inteira. `fit-content` (regra anterior) deixava 36px ociosos
+   * em 1649px expandido e 212px com o menu recolhido — era a sobra que o
+   * proprietário apontou. `width: 100%` + colunas em múltiplos da fonte fecha a
+   * tabela no cartão, e o cartão na seção. */
   .os-listagem-tabela > table {
-    width: fit-content !important;
+    width: 100% !important;
     max-width: 100% !important;
   }
 
-  /* O cartão acompanha a tabela compacta: sem isto o excedente apareceria como
-   * uma faixa branca dentro do cartão à direita de Ações (medido em 1920px:
-   * 306px). O excedente fica fora do cartão, como espaço da página. */
   .os-listagem-tabela {
-    width: fit-content !important;
+    width: 100% !important;
     max-width: 100% !important;
   }
+
+  /* Colunas proporcionais à fonte do container (HOM-23). Somam 107,92 × fonte
+   * nas 14 colunas padrão; as opcionais (Responsável, Desconto, Valor com
+   * Desconto) continuam com sua própria fatia proporcional. */
+  .os-listagem-tabela .os-col-id { width: calc(var(--os-tabela-fonte) * 4.277347); min-width: calc(var(--os-tabela-fonte) * 4.277347); }
+  .os-listagem-tabela .os-col-cliente { width: calc(var(--os-tabela-fonte) * 26.322133); max-width: calc(var(--os-tabela-fonte) * 26.322133); min-width: calc(var(--os-tabela-fonte) * 26.322133); }
+  .os-listagem-tabela .os-col-tipo { width: calc(var(--os-tabela-fonte) * 6.745047); min-width: calc(var(--os-tabela-fonte) * 6.745047); }
+  .os-listagem-tabela .os-col-marca { width: calc(var(--os-tabela-fonte) * 5.099913); min-width: calc(var(--os-tabela-fonte) * 5.099913); }
+  .os-listagem-tabela .os-col-modelo { width: calc(var(--os-tabela-fonte) * 6.90956); min-width: calc(var(--os-tabela-fonte) * 6.90956); }
+  .os-listagem-tabela .os-col-data-inicial { width: calc(var(--os-tabela-fonte) * 4.9354); min-width: calc(var(--os-tabela-fonte) * 4.9354); }
+  .os-listagem-tabela .os-col-data-prometida { width: calc(var(--os-tabela-fonte) * 6.251507); min-width: calc(var(--os-tabela-fonte) * 6.251507); }
+  .os-listagem-tabela .os-col-garantia { width: calc(var(--os-tabela-fonte) * 5.593453); min-width: calc(var(--os-tabela-fonte) * 5.593453); }
+  .os-listagem-tabela .os-col-valor-total { width: calc(var(--os-tabela-fonte) * 6.41602); min-width: calc(var(--os-tabela-fonte) * 6.41602); }
+  .os-listagem-tabela .os-col-desconto { width: calc(var(--os-tabela-fonte) * 6.41602); min-width: calc(var(--os-tabela-fonte) * 6.41602); }
+  .os-listagem-tabela .os-col-valor-com-desconto { width: calc(var(--os-tabela-fonte) * 6.41602); min-width: calc(var(--os-tabela-fonte) * 6.41602); }
+  .os-listagem-tabela .os-col-vt-faturado { width: calc(var(--os-tabela-fonte) * 8.88372); min-width: calc(var(--os-tabela-fonte) * 8.88372); }
+  .os-listagem-tabela .os-col-valor-liquido { width: calc(var(--os-tabela-fonte) * 6.90956); min-width: calc(var(--os-tabela-fonte) * 6.90956); }
+  .os-listagem-tabela .os-col-status { width: calc(var(--os-tabela-fonte) * 9.212747); min-width: calc(var(--os-tabela-fonte) * 9.212747); }
+  .os-listagem-tabela .os-col-entrega { width: calc(var(--os-tabela-fonte) * 4.770887); min-width: calc(var(--os-tabela-fonte) * 4.770887); }
+  .os-listagem-tabela th:last-child, .os-listagem-tabela .os-acoes-cell { width: calc(var(--os-tabela-fonte) * 5.593453) !important; min-width: calc(var(--os-tabela-fonte) * 5.593453) !important; }
+  .os-listagem-tabela .os-col-responsavel { width: calc(var(--os-tabela-fonte) * 6.580533); min-width: calc(var(--os-tabela-fonte) * 6.580533); }
 }
 
 /* Abaixo de 82rem o contêiner não comporta 1312px: aí vale o comportamento
@@ -717,7 +761,7 @@ html[data-theme="dark"] .os-entrega-indicador--legado {
 .os-financial-pill) {
   padding-inline: 0.25rem !important;
   padding-block: 0.0625rem !important;
-  font-size: 0.6875rem !important;
+  font-size: calc(var(--os-tabela-fonte) * 0.9167) !important;
   line-height: 1.3 !important;
   font-weight: 500 !important;
 }
