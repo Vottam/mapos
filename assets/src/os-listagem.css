@@ -134,13 +134,21 @@
  * o query container), com piso de 12px — o tamanho homologado das larguras
  * estreitas — e teto de 17px. Todas as larguras de coluna passam a ser
  * múltiplos dessa fonte; a soma dos multiplicadores das 14 colunas padrão é
- * 107,92, então a tabela mede `107,92 × fonte`, ou seja, a largura útil menos
- * 2px. A proporção 12px→1312px foi escalada por 0,98708 (1,3% mais estreita em
- * cada coluna): é exatamente o que permite a fonte de 12,5px caber em 1349px
- * sem rolagem horizontal, mantendo a relação entre caixa e texto em cada
- * coluna. */
+ * 106,56, então a tabela mede `106,56 × fonte`, ou seja, a largura útil menos
+ * 2px.
+ *
+ * Calibração medida no STAGING autenticado (1649x928, Chrome com barra de
+ * rolagem clássica de 15px → seção de 1334px):
+ *   1334px → (1332)/106,56 = 12,50px  (menu expandido)
+ *   1510px → (1508)/106,56 = 14,14px  (menu recolhido)
+ * Sem barra de rolagem (overlay) os mesmos 100cqw dão 12,64px / 14,29px.
+ *
+ * A proporção 12px→1312px foi redistribuída tirando 1,36 unidade apenas de onde
+ * há folga medida (Cliente, Nº, Entrega, Ações). Status, Garantia, Data
+ * Prometida e valores mantêm a largura homologada: em 12,5px são justamente as
+ * colunas que encostam no conteúdo. */
 .os-listagem-tabela {
-  --os-tabela-fonte: clamp(0.75rem, calc((100cqw - 2px) * 0.009266), 1.0625rem);
+  --os-tabela-fonte: clamp(0.75rem, calc((100cqw - 2px) * 0.0093844), 1.0625rem);
 }
 
 .os-listagem-tabela > table {
@@ -569,10 +577,10 @@ html[data-theme="dark"] .os-entrega-indicador--legado {
  * Assim 1440px continua sem rolagem, como homologado. */
 @container os-tabela (min-width: 82rem) {
   /* HOM-23: com a fonte derivada da largura do container a tabela mede a
-   * largura útil inteira. `fit-content` (regra anterior) deixava 36px ociosos
-   * em 1649px expandido e 212px com o menu recolhido — era a sobra que o
-   * proprietário apontou. `width: 100%` + colunas em múltiplos da fonte fecha a
-   * tabela no cartão, e o cartão na seção. */
+   * largura útil inteira. `fit-content` (regra anterior) deixava sobra à direita
+   * em 1649px expandido e recolhido — era a sobra que o proprietário apontou.
+   * `width: 100%` + colunas em múltiplos da fonte fecha a tabela no cartão, e o
+   * cartão na seção. */
   .os-listagem-tabela > table {
     width: 100% !important;
     max-width: 100% !important;
@@ -583,26 +591,26 @@ html[data-theme="dark"] .os-entrega-indicador--legado {
     max-width: 100% !important;
   }
 
-  /* Colunas proporcionais à fonte do container (HOM-23). Somam 107,92 × fonte
+  /* Colunas proporcionais à fonte do container (HOM-23). Somam 106,56 × fonte
    * nas 14 colunas padrão; as opcionais (Responsável, Desconto, Valor com
    * Desconto) continuam com sua própria fatia proporcional. */
-  .os-listagem-tabela .os-col-id { width: calc(var(--os-tabela-fonte) * 4.277347); min-width: calc(var(--os-tabela-fonte) * 4.277347); }
-  .os-listagem-tabela .os-col-cliente { width: calc(var(--os-tabela-fonte) * 26.322133); max-width: calc(var(--os-tabela-fonte) * 26.322133); min-width: calc(var(--os-tabela-fonte) * 26.322133); }
-  .os-listagem-tabela .os-col-tipo { width: calc(var(--os-tabela-fonte) * 6.745047); min-width: calc(var(--os-tabela-fonte) * 6.745047); }
-  .os-listagem-tabela .os-col-marca { width: calc(var(--os-tabela-fonte) * 5.099913); min-width: calc(var(--os-tabela-fonte) * 5.099913); }
-  .os-listagem-tabela .os-col-modelo { width: calc(var(--os-tabela-fonte) * 6.90956); min-width: calc(var(--os-tabela-fonte) * 6.90956); }
-  .os-listagem-tabela .os-col-data-inicial { width: calc(var(--os-tabela-fonte) * 4.9354); min-width: calc(var(--os-tabela-fonte) * 4.9354); }
-  .os-listagem-tabela .os-col-data-prometida { width: calc(var(--os-tabela-fonte) * 6.251507); min-width: calc(var(--os-tabela-fonte) * 6.251507); }
-  .os-listagem-tabela .os-col-garantia { width: calc(var(--os-tabela-fonte) * 5.593453); min-width: calc(var(--os-tabela-fonte) * 5.593453); }
-  .os-listagem-tabela .os-col-valor-total { width: calc(var(--os-tabela-fonte) * 6.41602); min-width: calc(var(--os-tabela-fonte) * 6.41602); }
-  .os-listagem-tabela .os-col-desconto { width: calc(var(--os-tabela-fonte) * 6.41602); min-width: calc(var(--os-tabela-fonte) * 6.41602); }
-  .os-listagem-tabela .os-col-valor-com-desconto { width: calc(var(--os-tabela-fonte) * 6.41602); min-width: calc(var(--os-tabela-fonte) * 6.41602); }
-  .os-listagem-tabela .os-col-vt-faturado { width: calc(var(--os-tabela-fonte) * 8.88372); min-width: calc(var(--os-tabela-fonte) * 8.88372); }
-  .os-listagem-tabela .os-col-valor-liquido { width: calc(var(--os-tabela-fonte) * 6.90956); min-width: calc(var(--os-tabela-fonte) * 6.90956); }
-  .os-listagem-tabela .os-col-status { width: calc(var(--os-tabela-fonte) * 9.212747); min-width: calc(var(--os-tabela-fonte) * 9.212747); }
-  .os-listagem-tabela .os-col-entrega { width: calc(var(--os-tabela-fonte) * 4.770887); min-width: calc(var(--os-tabela-fonte) * 4.770887); }
-  .os-listagem-tabela th:last-child, .os-listagem-tabela .os-acoes-cell { width: calc(var(--os-tabela-fonte) * 5.593453) !important; min-width: calc(var(--os-tabela-fonte) * 5.593453) !important; }
-  .os-listagem-tabela .os-col-responsavel { width: calc(var(--os-tabela-fonte) * 6.580533); min-width: calc(var(--os-tabela-fonte) * 6.580533); }
+  .os-listagem-tabela .os-col-id { width: calc(var(--os-tabela-fonte) * 4.127333); min-width: calc(var(--os-tabela-fonte) * 4.127333); }
+  .os-listagem-tabela .os-col-cliente { width: calc(var(--os-tabela-fonte) * 25.42213); max-width: calc(var(--os-tabela-fonte) * 25.42213); min-width: calc(var(--os-tabela-fonte) * 25.42213); }
+  .os-listagem-tabela .os-col-tipo { width: calc(var(--os-tabela-fonte) * 6.745043); min-width: calc(var(--os-tabela-fonte) * 6.745043); }
+  .os-listagem-tabela .os-col-marca { width: calc(var(--os-tabela-fonte) * 5.099911); min-width: calc(var(--os-tabela-fonte) * 5.099911); }
+  .os-listagem-tabela .os-col-modelo { width: calc(var(--os-tabela-fonte) * 6.909559); min-width: calc(var(--os-tabela-fonte) * 6.909559); }
+  .os-listagem-tabela .os-col-data-inicial { width: calc(var(--os-tabela-fonte) * 4.935399); min-width: calc(var(--os-tabela-fonte) * 4.935399); }
+  .os-listagem-tabela .os-col-data-prometida { width: calc(var(--os-tabela-fonte) * 6.251506); min-width: calc(var(--os-tabela-fonte) * 6.251506); }
+  .os-listagem-tabela .os-col-garantia { width: calc(var(--os-tabela-fonte) * 5.593454); min-width: calc(var(--os-tabela-fonte) * 5.593454); }
+  .os-listagem-tabela .os-col-valor-total { width: calc(var(--os-tabela-fonte) * 6.415019); min-width: calc(var(--os-tabela-fonte) * 6.415019); }
+  .os-listagem-tabela .os-col-desconto { width: calc(var(--os-tabela-fonte) * 6.415019); min-width: calc(var(--os-tabela-fonte) * 6.415019); }
+  .os-listagem-tabela .os-col-valor-com-desconto { width: calc(var(--os-tabela-fonte) * 6.415019); min-width: calc(var(--os-tabela-fonte) * 6.415019); }
+  .os-listagem-tabela .os-col-vt-faturado { width: calc(var(--os-tabela-fonte) * 8.883723); min-width: calc(var(--os-tabela-fonte) * 8.883723); }
+  .os-listagem-tabela .os-col-valor-liquido { width: calc(var(--os-tabela-fonte) * 6.909559); min-width: calc(var(--os-tabela-fonte) * 6.909559); }
+  .os-listagem-tabela .os-col-status { width: calc(var(--os-tabela-fonte) * 9.212918); min-width: calc(var(--os-tabela-fonte) * 9.212918); }
+  .os-listagem-tabela .os-col-entrega { width: calc(var(--os-tabela-fonte) * 4.570555); min-width: calc(var(--os-tabela-fonte) * 4.570555); }
+  .os-listagem-tabela th:last-child, .os-listagem-tabela .os-acoes-cell { width: calc(var(--os-tabela-fonte) * 5.483454) !important; min-width: calc(var(--os-tabela-fonte) * 5.483454) !important; }
+  .os-listagem-tabela .os-col-responsavel { width: calc(var(--os-tabela-fonte) * 6.580514); min-width: calc(var(--os-tabela-fonte) * 6.580514); }
 }
 
 /* Abaixo de 82rem o contêiner não comporta 1312px: aí vale o comportamento

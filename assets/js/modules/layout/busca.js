@@ -7,7 +7,7 @@
 // Teclado: ↑ ↓ percorrem os resultados (aria-activedescendant, o foco fica no
 // campo), Enter abre o escolhido ou, sem escolha, vai para a página de
 // resultados completa, e Esc fecha (nativo do <dialog>).
-import { get } from '../../lib/http.js?v=mapos-534-hom232425-20261228-r1';
+import { get } from '../../lib/http.js?v=mapos-534-hom232425-20261228-r2';
 
 export const MINIMO_LETRAS = 2;
 export const ATRASO_MS = 200;

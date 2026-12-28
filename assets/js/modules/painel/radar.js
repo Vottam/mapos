@@ -13,8 +13,8 @@
 // Respeita html[data-valores="ocultos"] (botão de olho): mascara valores
 // monetários nos tooltips; preserva contagens e percentuais.
 
-import { lerJson } from '../../lib/dados.js?v=mapos-534-hom232425-20261228-r1';
-import { carregarScript } from '../../lib/script.js?v=mapos-534-hom232425-20261228-r1';
+import { lerJson } from '../../lib/dados.js?v=mapos-534-hom232425-20261228-r2';
+import { carregarScript } from '../../lib/script.js?v=mapos-534-hom232425-20261228-r2';
 
 const VENDOR = new URL('../../../vendor/', import.meta.url);
 const CHART_URL = new URL('chart.js/chart.umd.min.js', VENDOR).href;

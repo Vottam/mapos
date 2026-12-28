@@ -17,8 +17,8 @@
 // O envio continua sendo um POST comum: o servidor responde com a tela e os
 // erros, ou redireciona com o toast de sucesso.
 
-import { marcarCarregando, mensagemDoCampo, mostrarErroDoCampo } from '../../lib/formulario.js?v=mapos-534-hom232425-20261228-r1';
-import { MASCARAS } from '../../lib/mascaras.js?v=mapos-534-hom232425-20261228-r1';
+import { marcarCarregando, mensagemDoCampo, mostrarErroDoCampo } from '../../lib/formulario.js?v=mapos-534-hom232425-20261228-r2';
+import { MASCARAS } from '../../lib/mascaras.js?v=mapos-534-hom232425-20261228-r2';
 
 const CAMPOS = 'input:not([type=hidden]):not([type=button]):not([type=submit]), select, textarea';
 

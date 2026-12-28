@@ -19,7 +19,7 @@
 //   trechos. Nada de segundo mecanismo de envio;
 // - nenhum texto do registro vira HTML: tudo por textContent.
 
-import { get } from '../../lib/http.js?v=mapos-534-hom232425-20261228-r1';
+import { get } from '../../lib/http.js?v=mapos-534-hom232425-20261228-r2';
 
 const MARCADOR = 'osNegociacaoDetalhesVinculado';
 
