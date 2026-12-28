@@ -22,6 +22,27 @@ if (! defined('ICONE_SPRITE')) {
     define('ICONE_SPRITE', 'assets/vendor/lucide/sprite.svg');
 }
 
+if (! function_exists('iconeSpriteHref')) {
+    /**
+     * href completo de um símbolo do sprite, com invalidação de versão.
+     *
+     * O sprite é um subarquivo estático: referenciado sem `?v=`, ele fica preso
+     * no cache do CDN/proxy e um símbolo adicionado pela release nunca chega ao
+     * navegador (o `<use>` passa a apontar para um símbolo inexistente e o ícone
+     * simplesmente não é pintado). A versão vem de `layoutAssetVersion()`, a
+     * mesma usada em CSS e JS, para que sprite e regras evoluam juntos.
+     */
+    function iconeSpriteHref(string $nome): string
+    {
+        $assetBasePath = rtrim((string) (parse_url(base_url(), PHP_URL_PATH) ?: '/'), '/') . '/';
+        $versao = function_exists('layoutAssetVersion') ? layoutAssetVersion() : '';
+
+        return $assetBasePath . ICONE_SPRITE
+            . ($versao !== '' ? '?v=' . rawurlencode($versao) : '')
+            . '#' . $nome;
+    }
+}
+
 if (! function_exists('iconesDisponiveis')) {
     /**
      * Nomes presentes no sprite (cópia de assets/src/icones.json gravada pelo
@@ -80,8 +101,7 @@ if (! function_exists('icon')) {
             'aria-hidden' => $label !== '' ? null : 'true',
         ]);
 
-        $assetBasePath = rtrim((string) (parse_url(base_url(), PHP_URL_PATH) ?: '/'), '/') . '/';
-        $href = htmlspecialchars($assetBasePath . ICONE_SPRITE . '#' . $nome, ENT_QUOTES, 'UTF-8');
+        $href = htmlspecialchars(iconeSpriteHref($nome), ENT_QUOTES, 'UTF-8');
 
         return new HtmlSeguro('<svg' . $atributos . '><use href="' . $href . '"></use></svg>');
     }

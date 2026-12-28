@@ -30,8 +30,15 @@ if (! function_exists('osEditavel')) {
         if (! $podeEditar) {
             return false;
         }
-
-        $fechada = ($os->status ?? null) === 'Faturado' || ($os->status ?? null) === 'Cancelado' || (int) ($os->faturado ?? 0) === 1;
+        // OS legada indeterminada com revisão pendente NÃO tem edição legítima bloqueada (OPS-05).
+        if (property_exists($os, 'revisao_status_pendente') && (int) ($os->revisao_status_pendente ?? 0) === 1) {
+            return true;
+        }
+        // Preserva restrições legítimas de edição para OS realmente faturada ou cancelada (OPS-01/02).
+        $faturadaReal = (int) ($os->faturado ?? 0) === 1
+            || (! empty($os->lancamento ?? null) && (int) $os->lancamento > 0)
+            || ($os->status ?? null) === 'Faturado';
+        $fechada = $faturadaReal || ($os->status ?? null) === 'Cancelado';
 
         return ! $fechada || $controleEditos;
     }
@@ -52,7 +59,10 @@ if (! function_exists('osStatusVisiveis')) {
             return null;
         }
 
-        $lista = array_values(array_filter($lista, static fn ($s) => is_string($s) && $s !== ''));
+        $lista = array_values(array_filter(
+            $lista,
+            static fn ($s) => is_string($s) && osStatusOperacionalValido($s)
+        ));
 
         return $lista === [] ? null : $lista;
     }
@@ -232,9 +242,10 @@ if (! function_exists('osDadosDoFormulario')) {
      * termoGarantia...), para a tela marcar o campo certo.
      *
      * @param  array<string, mixed>  $post
+     * @param  ?string  $statusAtualLegado  Status atual persistido da OS em edição (permite manter um valor legado ou histórico já gravado, inalterado, sem permitir nova atribuição)
      * @return array{0: array<string, mixed>, 1: array<string, string>}  [dados, erros]
      */
-    function osDadosDoFormulario(array $post): array
+    function osDadosDoFormulario(array $post, ?string $statusAtualLegado = null): array
     {
         $erros = [];
         $texto = static fn (string $campo): string => is_scalar($post[$campo] ?? null) ? trim((string) $post[$campo]) : '';
@@ -250,8 +261,18 @@ if (! function_exists('osDadosDoFormulario')) {
         }
 
         $status = $texto('status');
-        if (! array_key_exists($status, OS_STATUS_VARIANTES)) {
-            $erros['status'] = 'Escolha um status da lista.';
+        $mantendoLegadoInalterado = osStatusNaoAtribuivel($status)
+            && $statusAtualLegado !== null
+            && mb_strtolower(trim($statusAtualLegado), 'UTF-8') === mb_strtolower($status, 'UTF-8');
+        if (osStatusNaoAtribuivel($status) && ! $mantendoLegadoInalterado) {
+            $erros['status'] = osMensagemStatusNaoAtribuivel($status);
+            // Valor RECUSADO não sobrevive na saída normalizada: se o chamador
+            // persistir `$dados` sem conferir `$erros`, um status removido jamais
+            // pode chegar ao banco por essa via.
+            $status = '';
+        } elseif (! $mantendoLegadoInalterado && ! osStatusOperacionalValido($status)) {
+            $erros['status'] = 'Escolha um dos 7 status operacionais válidos da lista.';
+            $status = '';
         }
 
         $clienteId = $id('clientes_id');
@@ -304,7 +325,11 @@ if (! function_exists('osValoresDoFormulario')) {
      */
     function osValoresDoFormulario(?array $post, ?object $os, array $padrao = []): array
     {
-        $campos = ['cliente_documento', 'cliente', 'clientes_id', 'tecnico', 'usuarios_id', 'status', 'dataInicial', 'dataFinal', 'dataEntrega', 'garantia', 'termoGarantia', 'garantias_id', 'garantia_retorno', 'garantia_origem_os_id', ...OS_CAMPOS_TEXTO];
+        // HOM-16 §4: os campos da trilha de negociação entram na lista para que um
+        // re-render após recusa (validação, conflito de vaga) devolva exatamente o
+        // que o operador digitou — justificar de novo o que já foi justificado é a
+        // perda de trabalho que a homologação apontou.
+        $campos = ['cliente_documento', 'cliente', 'clientes_id', 'tecnico', 'usuarios_id', 'status', 'dataInicial', 'dataFinal', 'dataEntrega', 'dataPrometida', 'urgente', 'garantia', 'termoGarantia', 'garantias_id', 'garantia_retorno', 'garantia_origem_os_id', 'tipo_alteracao', 'motivo_renegociacao', 'justificativa_renegociacao', 'canal_negociacao', 'situacao_negociacao', 'acordo_cliente', 'revisao_compromisso_status', 'revisao_compromisso_motivo', 'revisao_compromisso_motivo_chave', ...OS_CAMPOS_TEXTO];
 
         if ($post !== null) {
             $valores = [];
@@ -339,6 +364,12 @@ if (! function_exists('osValoresDoFormulario')) {
             foreach (OS_CAMPOS_TEXTO as $campo) {
                 $valores[$campo] = osTextoParaEdicao($os->{$campo} ?? null);
             }
+            // A trilha de negociação é sempre um evento NOVO: ao abrir a OS para
+            // edição ela começa vazia, nunca pré-preenchida com uma negociação
+            // anterior nem com uma confirmação positiva presumida (§4/§3-D).
+            foreach (['tipo_alteracao', 'motivo_renegociacao', 'justificativa_renegociacao', 'canal_negociacao', 'situacao_negociacao', 'acordo_cliente', 'revisao_compromisso_status', 'revisao_compromisso_motivo'] as $campo) {
+                $valores[$campo] = '';
+            }
 
             return $valores;
         }
@@ -351,6 +382,150 @@ if (! function_exists('osValoresDoFormulario')) {
  * Tela da OS (#2842): itens, desconto, faturamento e histórico.
  */
 
+if (! function_exists('osTrilhaNegociacaoCampos')) {
+    /**
+     * HOM-16 §4 — portadores da trilha de negociação, dentro do formulário.
+     *
+     * São os ÚNICOS campos nomeados da renegociação: o diálogo não tem `name`
+     * nenhum, então um modal fechado jamais adiciona obrigatórios ao POST e o
+     * servidor recebe sempre o mesmo vocabulário. Os valores vêm de
+     * `osValoresDoFormulario()`, o que significa que um re-render por recusa ou por
+     * conflito devolve exatamente o que o operador digitou — a justificativa não se
+     * perde, e não há segunda redação do mesmo fato.
+     *
+     * `acordo_cliente` só chega como '1' quando a situação declarada é
+     * "cliente concordou"; caso contrário o campo viaja vazio, que é "sem
+     * confirmação" para o serviço.
+     *
+     * @param array<string,mixed> $valores
+     * @return HtmlSeguro
+     */
+    function osTrilhaNegociacaoCampos(array $valores): HtmlSeguro
+    {
+        $campos = [
+            'tipo_alteracao',
+            'motivo_renegociacao',
+            'justificativa_renegociacao',
+            'canal_negociacao',
+            'situacao_negociacao',
+            'acordo_cliente',
+        ];
+        $html = '';
+        foreach ($campos as $campo) {
+            $valor = (string) ($valores[$campo] ?? '');
+            $html .= '<input type="hidden" name="' . e($campo) . '" value="' . e($valor) . '"'
+                . ' data-os-trilha="' . e($campo) . '">';
+        }
+        // Revisão consciente de etapa (missão AUTOMATIC_COMMITMENT_REVIEW_ON_STATUS_TRANSITION):
+        // portadores da decisão explícita sobre a promessa quando o status operacional
+        // muda para Orçamento/Aguardando Peças. `revisao_compromisso_status` viaja
+        // vazio quando não há revisão pendente; o servidor recusa a transição exigente
+        // sem decisão — POST direto não contorna o gate.
+        foreach (['revisao_compromisso_status', 'revisao_compromisso_motivo', 'revisao_compromisso_motivo_chave'] as $campo) {
+            $valor = (string) ($valores[$campo] ?? '');
+            $html .= '<input type="hidden" name="' . e($campo) . '" value="' . e($valor) . '"'
+                . ' data-os-revisao-campo="' . e($campo) . '">';
+        }
+
+        return new HtmlSeguro($html);
+    }
+}
+
+if (! function_exists('osEntradaDeCompromissoDoPost')) {
+    /**
+     * Confere o POST das ações de compromisso (renegociar, negociar, tentativa de
+     * contato) longe do controller: a mesma validação vale para web, API e testes.
+     *
+     * Não interpreta data do navegador como fato — `osDataParaBanco` normaliza e o
+     * serviço ainda revalida dia útil, capacidade e data passada.
+     *
+     * HOM-16-R1: o segundo argumento aceita três modos.
+     *  - true      → "prazo acordado" (contrato estrito F03): exige a caixa de acordo.
+     *  - 'situacao'→ alteração da data operacional: exige a SITUAÇÃO real do contato
+     *                (qualquer uma das cinco) e trata acordo como opcional.
+     *  - false     → leitura livre (tentativa de contato, ocorrência): nada é obrigatório.
+     *
+     * @param  array<string,mixed>  $post
+     * @param  bool|'situacao'  $exigeAcordo
+     * @param  list<string>  $etapas
+     * @return array{entrada:array<string,mixed>, os_id:?int, erros:array<string,string>}
+     */
+    function osEntradaDeCompromissoDoPost(array $post, bool|string $exigeAcordo, array $etapas, array $situacoes = []): array
+    {
+        // A confirmação é SEMPRE o valor lido do request, nunca um 1 injetado pela
+        // camada: se um chamador ignorar `erros`, um acordo fabricado abriria a
+        // porta para reescrever a promessa do cliente sem concordância nenhuma.
+        // A caixa nunca vem marcada por padrão, e só vira 1 quando o operador a
+        // marcou de fato.
+        $erros = [];
+        $acordoConfirmado = false;
+        $situacaoBruta = mb_strtolower(trim((string) ($post['situacao'] ?? ($post['situacao_negociacao'] ?? ''))), 'UTF-8');
+        $osId = filter_var($post['os_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($osId === false) {
+            return ['entrada' => [], 'os_id' => null, 'erros' => ['os_id' => 'Informe uma OS válida.']];
+        }
+        $motivo = trim((string) ($post['motivo'] ?? ''));
+        if ($exigeAcordo !== false && $motivo === '') {
+            $erros['motivo'] = 'Descreva o motivo.';
+        } elseif ($motivo !== '' && mb_strlen($motivo) > 255) {
+            $erros['motivo'] = 'Use no máximo 255 caracteres.';
+        }
+        $data = null;
+        if ($exigeAcordo !== false) {
+            $data = osDataParaBanco(trim((string) ($post['data'] ?? '')));
+            if ($data === null) {
+                $erros['data'] = 'Informe a nova data no formato AAAA-MM-DD.';
+            }
+            $acordo = $post['acordo_cliente'] ?? null;
+            $acordoConfirmado = $acordo === '1' || $acordo === 1 || $acordo === true;
+            // 'on' sem valor, 'sim', 'true' como string e caixa desmarcada NÃO são
+            // concordância: a semântica é checkbox explícito com valor 1.
+            if ($exigeAcordo === true && ! $acordoConfirmado) {
+                $erros['acordo_cliente'] = 'Confirme que o cliente concordou com o novo prazo. Sem isso a promessa vigente é mantida.';
+            }
+        }
+        // 'situacao' (HOM-16-R1): o que se exige é FIDELIDADE ao contato, não aceite.
+        // Qualquer uma das cinco situações serve, inclusive "ainda não contatado".
+        if ($exigeAcordo === 'situacao') {
+            if ($situacaoBruta === '') {
+                $erros['situacao'] = 'Informe a situação real do contato com o cliente.';
+            } elseif ($situacoes !== [] && ! in_array($situacaoBruta, $situacoes, true)) {
+                $erros['situacao'] = 'Situação inválida.';
+            }
+        }
+        $etapaBruta = trim((string) ($post['etapa'] ?? ''));
+        $etapa = null;
+        if ($etapaBruta !== '') {
+            if (! in_array($etapaBruta, $etapas, true)) {
+                $erros['etapa'] = 'Etapa inválida.';
+            } else {
+                $etapa = $etapaBruta;
+            }
+        }
+
+        return [
+            'entrada' => [
+                'data' => $data,
+                'motivo' => $motivo,
+                'acordo_cliente' => $acordoConfirmado ? 1 : null,
+                'etapa' => $etapa,
+                'urgente' => (string) ($post['urgente'] ?? '') === '1',
+                'observacao' => trim((string) ($post['observacoes'] ?? '')),
+                // HOM-16 §4: a trilha estruturada da negociação. Os vocabulários são
+                // fechados e conferidos no serviço; aqui só chega o texto bruto, e
+                // campo ausente continua ausente (string vazia), nunca "outro"
+                // presumido — a confirmação positiva jamais vem marcada sozinha.
+                'canal' => trim((string) ($post['canal'] ?? ($post['canal_negociacao'] ?? ''))),
+                'situacao' => $situacaoBruta,
+                'tipo' => trim((string) ($post['tipo'] ?? ($post['tipo_alteracao'] ?? ''))),
+                'declaracao' => trim((string) ($post['declaracao'] ?? ($post['justificativa'] ?? ''))),
+            ],
+            'os_id' => (int) $osId,
+            'erros' => $erros,
+        ];
+    }
+}
+
 if (! defined('OS_FORMAS_PAGAMENTO')) {
     // Formas de pagamento do faturamento, as mesmas do formulário da v4.
     define('OS_FORMAS_PAGAMENTO', ['Dinheiro', 'Pix', 'Cartão de Crédito', 'Cartão de Débito', 'Boleto', 'Depósito', 'Cheque']);
@@ -358,7 +533,7 @@ if (! defined('OS_FORMAS_PAGAMENTO')) {
 
 if (! defined('OS_ABAS')) {
     // Abas da tela da OS (?aba=), na ordem em que aparecem.
-    define('OS_ABAS', ['resumo', 'produtos', 'servicos', 'anexos', 'anotacoes', 'historico']);
+    define('OS_ABAS', ['resumo', 'produtos', 'servicos', 'anexos', 'anotacoes', 'compromissos', 'historico']);
 }
 
 if (! function_exists('osNumero')) {
@@ -761,9 +936,13 @@ if (! function_exists('osFaturaDoFormulario')) {
     {
         $texto = static fn (string $campo): string => is_scalar($post[$campo] ?? null) ? trim((string) $post[$campo]) : '';
         $erros = [];
+        $permitirValorZero = in_array($texto('permitir_valor_zero'), ['1', 'on', 'true'], true);
+        $total = (float) ($totais['total'] ?? 0);
 
-        if ($totais['total'] <= 0) {
-            $erros['_geral'] = "Adicione {$itens} antes de faturar.";
+        if ($total < 0) {
+            $erros['_geral'] = 'O valor total para faturamento não pode ser negativo.';
+        } elseif ($total == 0.0 && ! $permitirValorZero) {
+            $erros['_geral'] = "Adicione {$itens} antes de faturar ou confirme o faturamento com valor zero.";
         }
 
         $descricao = $texto('descricao');
@@ -798,10 +977,10 @@ if (! function_exists('osFaturaDoFormulario')) {
 
         return [[
             'descricao' => $descricao,
-            'valor' => $totais['bruto'],
+            'valor' => max(0.0, (float) $totais['bruto']),
             'tipo_desconto' => 'real',
-            'desconto' => $totais['desconto'],
-            'valor_desconto' => $totais['total'],
+            'desconto' => max(0.0, (float) $totais['desconto']),
+            'valor_desconto' => max(0.0, (float) $totais['total']),
             'clientes_id' => (int) $os->clientes_id,
             'cliente_fornecedor' => (string) $os->nomeCliente,
             'data_vencimento' => $vencimento,
@@ -888,6 +1067,337 @@ if (! function_exists('osOpcoesDeCobranca')) {
     }
 }
 
+if (! function_exists('osPromessaDaOs')) {
+    /**
+     * A data prometida ao cliente — fonte canônica única do compromisso.
+     *
+     * Existe porque `os.dataFinal` deixou de ser uma entidade operacional
+     * independente (§5/§7 da missão): o formulário não apresenta mais o campo e a
+     * listagem exibe a promessa. Quem precisa da data SEM o compromisso em mãos
+     * (impressão, e-mail, adaptadores legados) chama esta função; quem tem a linha
+     * de compromisso em mãos usa `data_comprometida` diretamente.
+     *
+     * Precedência deliberada: só a PROMESSA (vigente ou última histórica da
+     * corrente) é data operacional. `dataFinal` permanece lida exclusivamente como
+     * referência legada de compatibilidade quando a OS nunca teve compromisso — é o
+     * caso das OS anteriores à feature, e abandoná-las mostraria "Sem data" para um
+     * compromisso que a oficina realmente fez. Não é segunda fonte editável: ninguém
+     * escreve `dataFinal` a partir daqui.
+     *
+     * @param array<string,mixed>|null $compromisso  linha de os_compromissos
+     * @param object|array|null        $os           linha de `os`
+     */
+    function osPromessaDaOs($compromisso, $os): ?string
+    {
+        // Bibliotecas do CI3 não têm autoload de classe (mesmo padrão de
+        // painelCompromissoDaOs): o helper é carregado em qualquer tela.
+        require_once APPPATH . 'libraries/Os_compromisso_prazo.php';
+
+        $osArray = is_object($os) ? (array) $os : (array) ($os ?? []);
+        $candidatos = [];
+
+        if (is_array($compromisso)) {
+            $candidatos[] = $compromisso['data_comprometida'] ?? null;
+        }
+        // Fallback legado: só quando a OS nunca entrou no modelo de compromissos.
+        $candidatos[] = $osArray['dataFinal'] ?? null;
+
+        foreach ($candidatos as $candidata) {
+            $normalizada = Os_compromisso_prazo::normalizarData($candidata);
+            if ($normalizada !== null) {
+                return $normalizada;
+            }
+        }
+
+        return null;
+    }
+}
+
+if (! function_exists('osPromessaVencida')) {
+    /**
+     * A promessa desta OS está vencida EM ATRASO ATIVO?
+     *
+     * Substitui a implementação que vivia dentro de `views/os/os.php` e que
+     * comparava apenas `data_comprometida < hoje`. Aquela versão ignorava duas
+     * coisas e produzia o falso atraso da OS 1296 (Sem Conserto, compromisso
+     * cumprido na data prometida):
+     *
+     *   1. o estado TERMINAL da OS — Finalizado, Cancelado e Sem Conserto
+     *      encerram o ciclo operacional e interrompem o atraso ativo;
+     *   2. o estado do COMPROMISSO — `cumprido`, `cancelado` e `historico` não
+     *      consomem prazo; só `ativo` consome.
+     *
+     * O atraso histórico real continua preservado e é apurado por
+     * `Os_encerramento_operacional::situacaoDoPrazo()`, que distingue as oito
+     * situações de prazo sem nunca inventar data nem apagar atraso verdadeiro.
+     *
+     * @param array<string,mixed>|null $compromisso linha de os_compromissos (ativo ou última histórica)
+     */
+    function osPromessaVencida($compromisso, object $os, string $hoje): bool
+    {
+        if ($hoje === '') {
+            return false;
+        }
+        require_once APPPATH . 'libraries/Os_encerramento_operacional.php';
+
+        return Os_encerramento_operacional::promessaVencida($compromisso, $os, $hoje);
+    }
+}
+
+if (! function_exists('osSituacaoDoPrazo')) {
+    /**
+     * Situação completa do prazo desta OS — fonte única para listagem, agenda,
+     * detalhes e Radar. Devolve as oito distinções do contrato operacional.
+     *
+     * @param array<string,mixed>|null $compromisso
+     * @return array<string,mixed>
+     */
+    function osSituacaoDoPrazo($compromisso, object $os, string $hoje): array
+    {
+        require_once APPPATH . 'libraries/Os_encerramento_operacional.php';
+
+        return Os_encerramento_operacional::situacaoDoPrazo($compromisso, $os, $hoje);
+    }
+}
+
+if (! function_exists('osEncerramentoOperacional')) {
+    /**
+     * Interpretação do encerramento operacional para a tela da OS.
+     *
+     * @param array<string,mixed> $fatos
+     * @return array<string,mixed>
+     */
+    function osEncerramentoOperacional(array $fatos): array
+    {
+        require_once APPPATH . 'libraries/Os_encerramento_operacional.php';
+
+        return Os_encerramento_operacional::interpretarEncerramento($fatos);
+    }
+}
+
+if (! function_exists('osCelulaDataPrometida')) {
+    /**
+     * HOM-15 — célula "Data Prometida" da listagem de OS.
+     *
+     * A urgência destaca a PRÓPRIA célula (fundo rosa suave, texto magenta, raio),
+     * sem criar coluna nova, sem duplicar o pill de status e sem mudar a cor dos
+     * status existentes.
+     *
+     * REFINAMENTO FINAL (missão TERMINAL_COMMITMENT_LIFECYCLE_FIX, §10), pedido
+     * explícito do proprietário: na listagem geral a urgência é identificada pelo
+     * RAIO e pela identidade MAGENTA, e o texto visível "atrasada" foi REMOVIDO
+     * da célula compacta. Raio e data ficam na MESMA linha, sem aumentar a altura
+     * da linha nem invadir a coluna vizinha.
+     *
+     * A informação de atraso NÃO se perde: ela continua no tooltip acessível desta
+     * célula, nos detalhes da OS, no histórico de compromissos e nos indicadores da
+     * agenda. O controle de atraso permanece intacto — o que mudou foi apenas a
+     * apresentação na célula compacta.
+     *
+     * `$vencida` continua sendo calculado pelo chamador a partir da fonte canônica
+     * (`osPromessaVencida()`), que agora reconhece encerramento operacional: uma OS
+     * urgente e legitimamente encerrada não recebe mais indicação de atraso ativo.
+     *
+     * @param array<string,mixed>|null $compromisso
+     */
+    function osCelulaDataPrometida($compromisso, object $os, bool $vencida = false): HtmlSeguro
+    {
+        $rotulo = osRotuloPromessa($compromisso, $os, true);
+        $urgente = (int) ($os->urgente ?? 0) === 1;
+        if (! $urgente) {
+            return new HtmlSeguro(e($rotulo));
+        }
+
+        // Tooltip acessível: preserva o fato do atraso sem escrever na célula.
+        $title = $vencida
+            ? 'OS urgente com promessa vencida: urgência e atraso são fatos separados'
+            : 'OS urgente';
+
+        return new HtmlSeguro(
+            '<span class="os-data-prometida-wrap">'
+            . '<span class="os-data-prometida-urgente" title="' . e($title) . '">'
+            . icon('zap', ['class' => 'size-3', 'label' => 'Urgente'])
+            . '<span class="os-data-prometida-valor tabular-nums">' . e($rotulo) . '</span>'
+            . '</span></span>'
+        );
+    }
+}
+
+if (! function_exists('osRotuloPromessa')) {
+    /**
+     * Rótulo exibido para a promessa. Uma OS sem compromisso e sem previsão legada é
+     * "Sem data" (§7-D), não uma data inventada nem um vazio que parece bug.
+     */
+    function osRotuloPromessa($compromisso, $os, bool $abreviado = false): string
+    {
+        $promessa = osPromessaDaOs($compromisso, $os);
+        if ($promessa === null) {
+            return 'Sem data';
+        }
+
+        return $abreviado
+            ? substr(dataBr($promessa), 0, 6) . substr(dataBr($promessa), 8)
+            : dataBr($promessa);
+    }
+}
+
+if (! function_exists('osPromessaParaExibicao')) {
+    /**
+     * Linha de compromisso que representa a data a EXIBIR para uma OS.
+     *
+     * §7 pede que a listagem e a visualização mostrem a promessa canônica, inclusive
+     * a histórica migrada, e que uma OS encerrada exiba a ÚLTIMA promessa pertinente
+     * sem reativar sua reserva. `compromissoAtivo` devolve nulo justamente quando a OS
+     * encerrou, então a view sozinha perderia a data de tudo que já saiu da oficina.
+     * A precedência mora aqui, num lugar só, para listagem, visualização, impressão e
+     * template de e-mail não implementarem três regras diferentes.
+     *
+     * `linhas` é a corrente completa ordenada por id; id maior é o elo mais recente.
+     * Sem nenhuma linha com data, devolve null e `osRotuloPromessa()` cai na
+     * referência legada ou em "Sem data" (regra D).
+     *
+     * @param array<string,mixed>|null  $vigente
+     * @param list<array<string,mixed>> $linhas
+     * @return array<string,mixed>|null
+     */
+    function osPromessaParaExibicao(?array $vigente, array $linhas): ?array
+    {
+        if (is_array($vigente) && trim((string) ($vigente['data_comprometida'] ?? '')) !== '') {
+            return $vigente;
+        }
+
+        $escolhida = null;
+        foreach ($linhas as $linha) {
+            if (! is_array($linha) || trim((string) ($linha['data_comprometida'] ?? '')) === '') {
+                continue;
+            }
+            $escolhida = $linha;
+        }
+
+        return $escolhida;
+    }
+}
+
+if (! function_exists('osEstaFaturada')) {
+    /**
+     * Fonte de verdade do faturamento da OS: existência e situação real da operação
+     * financeira persistida — nunca valorTotal > 0 isolado, nunca status isolado sem
+     * registro financeiro e sem exigir valor > 0 para faturamento de valor zero.
+     */
+    function osEstaFaturada(object $os, ?bool $temLancamentoReal = null): bool
+    {
+        if (property_exists($os, 'faturado_real') && is_bool($os->faturado_real)) {
+            return $os->faturado_real;
+        }
+        if ((int) ($os->faturado ?? 0) !== 1) {
+            return false;
+        }
+        if ($temLancamentoReal !== null) {
+            return $temLancamentoReal;
+        }
+        if (! empty($os->lancamento) && (int) $os->lancamento > 0) {
+            return true;
+        }
+        if (property_exists($os, 'valor_faturado_real')) {
+            return $os->valor_faturado_real !== null;
+        }
+        return false;
+    }
+}
+
+if (! function_exists('osSituacaoFaturamento')) {
+    /**
+     * Resume o estado financeiro real e independente da OS (faturamento != recebimento).
+     *
+     * @return array{faturado: bool, situacao: string, rotulo: string, valor_faturado: float, baixado: bool, data_pagamento: ?string}
+     */
+    function osSituacaoFaturamento(object $os): array
+    {
+        $faturadoReal = osEstaFaturada($os);
+        if (! $faturadoReal) {
+            return [
+                'faturado' => false,
+                'situacao' => 'sem_faturamento',
+                'rotulo' => 'Sem faturamento',
+                'valor_faturado' => 0.0,
+                'baixado' => false,
+                'data_pagamento' => null,
+            ];
+        }
+        $valorFaturado = (float) ($os->vtFaturado ?? ($os->valor_faturado_real ?? ($os->valor_desconto ?? $os->valorTotal ?? 0)));
+        $baixado = isset($os->faturamento_baixado) ? (int) $os->faturamento_baixado === 1 : false;
+        $dataPagamento = ! empty($os->faturamento_data_pagamento ?? null) ? substr((string) $os->faturamento_data_pagamento, 0, 10) : null;
+        $rotulo = $baixado
+            ? 'Faturado (recebido)'
+            : 'Faturado (a receber)';
+
+        return [
+            'faturado' => true,
+            'situacao' => $baixado ? 'faturado_recebido' : 'faturado_aberto',
+            'rotulo' => $rotulo,
+            'valor_faturado' => round($valorFaturado, 2),
+            'baixado' => $baixado,
+            'data_pagamento' => $dataPagamento,
+        ];
+    }
+}
+
+if (! function_exists('osSituacaoEntrega')) {
+    /**
+     * Fonte de verdade da entrega física da OS.
+     * Distingue entrega com data efetiva comprovada de indicação histórica legada sem data.
+     *
+     * @return array{entregue: bool, tipo: string, data: ?string, data_br: string, legado_sem_data: bool, tooltip: string, entregue_em: ?string, entregue_por: ?int}
+     */
+    function osSituacaoEntrega(object $os): array
+    {
+        $dataBruta = trim((string) ($os->dataEntrega ?? ''));
+        $dataIso = ($dataBruta !== '' && ! str_starts_with($dataBruta, '0000-00-00'))
+            ? dataIsoParaYmd(substr($dataBruta, 0, 10))
+            : null;
+        $entregaLegado = (int) ($os->entrega_legado ?? 0) === 1
+            || ($dataIso === null && mb_strtolower(trim((string) ($os->status ?? '')), 'UTF-8') === 'entregue');
+
+        if ($dataIso !== null) {
+            $br = dataBr($dataIso);
+            return [
+                'entregue' => true,
+                'tipo' => 'entregue',
+                'data' => $dataIso,
+                'data_br' => $br,
+                'legado_sem_data' => false,
+                'tooltip' => 'Entregue em ' . $br,
+                'entregue_em' => ! empty($os->entregue_em ?? null) ? (string) $os->entregue_em : null,
+                'entregue_por' => isset($os->entregue_por) && (int) $os->entregue_por > 0 ? (int) $os->entregue_por : null,
+            ];
+        }
+
+        if ($entregaLegado) {
+            return [
+                'entregue' => true,
+                'tipo' => 'entregue_legado_sem_data',
+                'data' => null,
+                'data_br' => '',
+                'legado_sem_data' => true,
+                'tooltip' => 'Entregue (registro legado sem data comprovada)',
+                'entregue_em' => null,
+                'entregue_por' => null,
+            ];
+        }
+
+        return [
+            'entregue' => false,
+            'tipo' => 'nao_entregue',
+            'data' => null,
+            'data_br' => '',
+            'legado_sem_data' => false,
+            'tooltip' => 'Não entregue',
+            'entregue_em' => null,
+            'entregue_por' => null,
+        ];
+    }
+}
+
 if (! function_exists('osDataEfetivaDaEntrega')) {
     /**
      * Data efetiva gerada exclusivamente por uma transição real para Entregue.
@@ -914,18 +1424,11 @@ if (! function_exists('osDadosDaTransicaoDeEntrega')) {
      */
     function osDadosDaTransicaoDeEntrega(array $dados, ?object $os, ?DateTimeImmutable $agora = null): array
     {
-        $statusAnterior = $os->status ?? null;
-        $statusNovo = (string) ($dados['status'] ?? '');
+        // A entrega física é um fato independente, registrado exclusivamente pela ação
+        // explícita Entregar (Os::confirmarEntrega()). O formulário de OS preserva
+        // a dataEntrega já existente e nunca cria nem apaga dataEntrega por mudança de status.
         $dataEntregaAtual = osDataParaBanco($os->dataEntrega ?? null);
-        $novoEntregue = mb_strtolower(trim($statusNovo), 'UTF-8') === 'entregue';
-        $anteriorEntregue = mb_strtolower(trim((string) $statusAnterior), 'UTF-8') === 'entregue';
-
-        if ($novoEntregue && ! $anteriorEntregue) {
-            $dados['dataEntrega'] = osDataEfetivaDaEntrega($statusAnterior, $statusNovo, $agora);
-        } elseif (! $novoEntregue && $anteriorEntregue) {
-            $dados['dataEntrega'] = null;
-        } elseif (array_key_exists('dataEntrega', (array) $os)) {
-            // Não regrava nem deriva datas em salvamentos sem transição.
+        if (array_key_exists('dataEntrega', (array) $os) || $dataEntregaAtual !== null) {
             $dados['dataEntrega'] = $dataEntregaAtual;
         }
 
@@ -938,15 +1441,23 @@ if (! function_exists('osDataBaseDaGarantia')) {
      * Usa a data efetiva nova quando disponível. O fallback para dataFinal só
      * preserva o comportamento de OS históricas sem dataEntrega persistida.
      */
-    function osDataBaseDaGarantia(?string $dataFinal, ?string $dataEntrega, ?string $status): ?string
+    function osDataBaseDaGarantia(?string $dataFinal, ?string $dataEntrega, ?string $status, ?string $statusLegadoOriginal = null): ?string
     {
-        if (! in_array($status, ['Finalizado', 'Faturado', 'Entregue'], true)) {
-            return null;
-        }
-
+        // Regra de entrega efetiva (Seção 13 / T20): havendo dataEntrega válida,
+        // a contagem de garantia inicia a partir dela para qualquer status operacional.
         $efetiva = dataIsoParaYmd(substr((string) $dataEntrega, 0, 10));
         if ($efetiva !== null) {
             return $efetiva;
+        }
+
+        // Sem data efetiva: preserva garantias históricas pré-existentes (T48)
+        // para OS legadas que já ostentavam status Entregue/Faturado antes da
+        // reconciliação — nunca inicia garantia pela promessa nem pelo faturamento
+        // em novas OS sem entrega física registrada.
+        $ehLegadoHistorico = in_array((string) $status, ['Entregue', 'Faturado'], true)
+            || in_array((string) $statusLegadoOriginal, ['Entregue', 'Faturado'], true);
+        if (! $ehLegadoHistorico) {
+            return null;
         }
 
         return dataIsoParaYmd(substr((string) $dataFinal, 0, 10));
@@ -958,10 +1469,10 @@ if (! function_exists('osVencimentoGarantia')) {
      * Fim da garantia a partir da data efetiva da entrega. O quarto argumento
      * é opcional para manter compatibilidade com chamadas legadas.
      */
-    function osVencimentoGarantia(?string $dataFinal, $dias, ?string $status, ?string $dataEntrega = null): ?string
+    function osVencimentoGarantia(?string $dataFinal, $dias, ?string $status, ?string $dataEntrega = null, ?string $statusLegadoOriginal = null): ?string
     {
         $dias = is_numeric($dias) ? (int) $dias : 0;
-        $base = osDataBaseDaGarantia($dataFinal, $dataEntrega, $status);
+        $base = osDataBaseDaGarantia($dataFinal, $dataEntrega, $status, $statusLegadoOriginal);
         if ($dias <= 0 || $base === null) {
             return null;
         }
@@ -983,7 +1494,7 @@ if (! function_exists('osGarantiaPill')) {
      *
      * @return array{label: string, variant: string, dot: bool}
      */
-    function osGarantiaPill(?string $dataFinal, $dias, ?string $hoje = null, ?string $status = null, ?string $dataEntrega = null): array
+    function osGarantiaPill(?string $dataFinal, $dias, ?string $hoje = null, ?string $status = null, ?string $dataEntrega = null, ?string $statusLegadoOriginal = null): array
     {
         $diasTexto = trim((string) $dias);
         if ($diasTexto === '' || ! ctype_digit($diasTexto) || (int) $diasTexto <= 0) {
@@ -992,7 +1503,7 @@ if (! function_exists('osGarantiaPill')) {
 
         $base = $status === null
             ? dataIsoParaYmd(substr((string) $dataFinal, 0, 10))
-            : osDataBaseDaGarantia($dataFinal, $dataEntrega, $status);
+            : osDataBaseDaGarantia($dataFinal, $dataEntrega, $status, $statusLegadoOriginal);
         if ($base === null) {
             return ['label' => 'Sem garantia', 'variant' => 'neutral', 'dot' => false];
         }
@@ -1039,5 +1550,53 @@ if (! function_exists('osGarantiaPillPorItem')) {
         $vencimentoGeral = garantiaUltimoVencimento($itens, $dataEntrega, $hojeYmd);
 
         return garantiaPillPorItem($dataEntrega, $vencimentoGeral, $hojeYmd);
+    }
+}
+
+if (! function_exists('osNomeClienteListagem')) {
+    /**
+     * CUSTOMER_COLUMN (2026-12-27) — nome do cliente como a LISTAGEM de OS mostra.
+     *
+     * O contrato do proprietário é visual, não de armazenamento: a célula exibe no
+     * máximo 40 caracteres do nome e acrescenta reticências quando o nome é maior.
+     * Nomes com até 40 caracteres saem inteiros. O texto integral continua no
+     * `title` (mouse) e no `aria-label` (teclado/leitor de tela) da célula, e o
+     * banco nunca é alterado: busca, ordenação e relatórios seguem no nome completo.
+     *
+     * A contagem é por caracteres Unicode (grapheme quando o intl está disponível,
+     * code point nos demais casos): nunca corta sequência UTF-8 ao meio nem separa
+     * acento de base. A reticência ocupa a 40ª posição, então o resultado visível
+     * tem sempre no máximo `$limite` caracteres.
+     */
+    function osNomeClienteListagem($nome, int $limite = 40): string
+    {
+        $texto = trim((string) $nome);
+        if ($limite < 2) {
+            return $texto;
+        }
+
+        $medir = static function (string $valor): int {
+            if (function_exists('grapheme_strlen')) {
+                $total = grapheme_strlen($valor);
+                if ($total !== false && $total !== null) {
+                    return (int) $total;
+                }
+            }
+
+            return (int) mb_strlen($valor, 'UTF-8');
+        };
+
+        if ($medir($texto) <= $limite) {
+            return $texto;
+        }
+
+        if (function_exists('grapheme_substr')) {
+            $corte = grapheme_substr($texto, 0, $limite - 1);
+            if ($corte !== false && $corte !== null) {
+                return rtrim((string) $corte) . '…';
+            }
+        }
+
+        return rtrim(mb_substr($texto, 0, $limite - 1, 'UTF-8')) . '…';
     }
 }

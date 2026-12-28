@@ -2,8 +2,8 @@
   "archive",
   "banknote",
   "barcode",
-  "camera",
   "calendar-days",
+  "camera",
   "chart-column",
   "chart-pie",
   "check",
@@ -62,5 +62,6 @@
   "user",
   "users",
   "wrench",
-  "x"
+  "x",
+  "zap"
 ]

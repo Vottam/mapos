@@ -6,16 +6,32 @@
  */
 if (! defined('PAINEL_OS_ANDAMENTO')) {
     // OS que ainda estão com a oficina (o card "OS em andamento" e a lista).
-    define('PAINEL_OS_ANDAMENTO', ['Aberto', 'Aprovado', 'Em Andamento', 'Aguardando Peças']);
+    // Aprovado saiu dos status operacionais definitivos (pertencerá ao futuro
+    // módulo de orçamento), então não compõe mais este universo.
+    define('PAINEL_OS_ANDAMENTO', ['Aberto', 'Em Andamento', 'Aguardando Peças']);
 }
 
 if (! defined('PAINEL_OS_ORCAMENTO')) {
-    // OS esperando o cliente aprovar.
-    define('PAINEL_OS_ORCAMENTO', ['Orçamento', 'Negociação']);
+    // OS na etapa de orçamento: diagnóstico, composição, comunicação,
+    // negociação, aprovação ou recusa comercial pelo cliente. O antigo status
+    // "Negociação" foi absorvido pela semântica ampla de "Orçamento".
+    define('PAINEL_OS_ORCAMENTO', ['Orçamento']);
 }
 
 if (! defined('PAINEL_VENDAS_ABERTAS')) {
     // Vendas que ainda não foram faturadas, finalizadas nem canceladas.
+    //
+    // ATENÇÃO (remediação residual 2026-12-24, Unidade C): "Negociação" e
+    // "Aprovado" eram status de OS e saíram da lista operacional definitiva em
+    // 24/12/2026. Mantê-los aqui fazia o painel exibir abas e contadores para
+    // status removidos como se ainda fossem válidos ("Aprovado 0",
+    // "Negociação 0"). Os valores canônicos de vendas em aberto são os quatro
+    // abaixo; eventual registro LEGADO de venda que ainda use um status removido
+    // continua sendo contado e exibido por painelStatusVendasEmAberto(), para
+    // nunca ocultar registro real por exclusão silenciosa.
+    define('PAINEL_VENDAS_ABERTAS_CANONICAS', ['Orçamento', 'Aberto', 'Em Andamento', 'Aguardando Peças']);
+
+    // Lista completa, preservada para leitura de registros legados de venda.
     define('PAINEL_VENDAS_ABERTAS', ['Orçamento', 'Negociação', 'Aberto', 'Aprovado', 'Em Andamento', 'Aguardando Peças']);
 }
 
@@ -172,15 +188,22 @@ if (! function_exists('painelOsPorStatus')) {
      */
     function painelOsPorStatus(array $porStatus, array $valores = []): array
     {
+        $mapaOperacional = defined('OS_STATUS_OPERACIONAIS') ? OS_STATUS_OPERACIONAIS : OS_STATUS_VARIANTES;
         $fatias = [];
-        foreach (OS_STATUS_VARIANTES as $status => $variante) {
+        foreach ($mapaOperacional as $status => $variante) {
             if ((int) ($porStatus[$status] ?? 0) > 0) {
                 $fatias[] = ['status' => $status, 'total' => (int) $porStatus[$status], 'valor' => round((float) ($valores[$status] ?? 0), 2), 'variante' => $variante];
             }
         }
 
+        // Valores legados Faturado/Entregue e status operacionais removidos
+        // (Negociação/Aprovado) não entram como status operacionais no gráfico
+        // operacional do painel; continuam legíveis nas telas de histórico.
+        $legadosIgnorados = defined('OS_STATUS_NAO_ATRIBUIVEIS')
+            ? OS_STATUS_NAO_ATRIBUIVEIS
+            : (defined('OS_STATUS_LEGADOS_NAO_OPERACIONAIS') ? OS_STATUS_LEGADOS_NAO_OPERACIONAIS : ['Faturado', 'Entregue']);
         foreach ($porStatus as $status => $total) {
-            if (! array_key_exists($status, OS_STATUS_VARIANTES) && (int) $total > 0) {
+            if (! array_key_exists($status, $mapaOperacional) && ! in_array((string) $status, $legadosIgnorados, true) && (int) $total > 0) {
                 $fatias[] = ['status' => (string) $status !== '' ? (string) $status : 'Sem status', 'total' => (int) $total, 'valor' => round((float) ($valores[$status] ?? 0), 2), 'variante' => 'neutral'];
             }
         }
@@ -206,6 +229,50 @@ if (! function_exists('painelAbasStatus')) {
         }
 
         return $variantes;
+    }
+}
+
+if (! function_exists('painelStatusVendasEmAberto')) {
+    /**
+     * Status de venda que compõem o universo "em aberto" do painel.
+     *
+     * Devolve sempre os canônicos (PAINEL_VENDAS_ABERTAS_CANONICAS) e acrescenta
+     * um status legado/removido APENAMENTE quando existe registro real com ele.
+     * Assim o painel deixa de anunciar "Aprovado 0" / "Negociação 0" como se
+     * fossem status válidos, sem nunca esconder uma venda legada que exista de
+     * fato — a inconsistência real aparece, a inexistente não é inventada.
+     *
+     * @param  array<string, int> $vendasPorStatus status => quantidade (do banco)
+     * @return list<string>
+     */
+    function painelStatusVendasEmAberto(array $vendasPorStatus): array
+    {
+        $status = PAINEL_VENDAS_ABERTAS_CANONICAS;
+
+        foreach (PAINEL_VENDAS_ABERTAS as $possivel) {
+            if (in_array($possivel, $status, true)) {
+                continue;
+            }
+            if ((int) ($vendasPorStatus[$possivel] ?? 0) > 0) {
+                $status[] = $possivel;
+            }
+        }
+
+        return $status;
+    }
+}
+
+if (! function_exists('painelAbasVendas')) {
+    /**
+     * Abas da seção "Vendas em aberto" do painel: mesma regra de
+     * painelStatusVendasEmAberto(), já na forma status => variante.
+     *
+     * @param  array<string, int> $vendasPorStatus status => quantidade (do banco)
+     * @return array<string, string>
+     */
+    function painelAbasVendas(array $vendasPorStatus): array
+    {
+        return painelAbasStatus(painelStatusVendasEmAberto($vendasPorStatus));
     }
 }
 
@@ -321,13 +388,13 @@ if (! function_exists('painelEventoDaOs')) {
      *
      * @param  object  $os  Linha de Mapos_model::calendario()
      */
-    function painelEventoDaOs(object $os, string $urlVer, ?string $urlEditar): array
+    function painelEventoDaOs(object $os, string $urlVer, ?string $urlEditar, ?array $compromisso = null, ?string $hoje = null): array
     {
         $bruto = (float) ($os->totalProdutos ?? 0) + (float) ($os->totalServicos ?? 0);
         $total = (float) ($os->valor_desconto ?? 0) > 0 ? (float) $os->valor_desconto : $bruto;
         $pill = osStatusPill($os->status ?? null);
 
-        return [
+        $evento = [
             'id' => (string) $os->idOs,
             'title' => 'OS ' . $os->idOs . ' · ' . ($os->nomeCliente ?? 'Cliente removido'),
             'start' => substr((string) $os->dataFinal, 0, 10),
@@ -342,9 +409,216 @@ if (! function_exists('painelEventoDaOs')) {
                 'equipamento' => osTextoCurto($os->descricaoProduto ?? null, 120),
                 'total' => dinheiro($total),
                 'faturado' => (int) ($os->faturado ?? 0) === 1,
+                // HOM-12: urgência é fato da OS e não depende de haver compromisso
+                // estruturado — a listagem de feed já entrega a marca para a tela.
+                'urgente' => (int) ($os->urgente ?? 0) === 1,
+                'varianteEvento' => (int) ($os->urgente ?? 0) === 1 ? 'urgencia' : $pill['variant'],
                 'url' => $urlVer,
                 'urlEditar' => $urlEditar,
             ],
+        ];
+
+        // Situação de prazo vem do compromisso canônico, nunca de `dataFinal`
+        // (previsão legada). O caller decide se enriquece; sem dados o evento
+        // continua igual ao comportamento anterior.
+        if ($compromisso !== null || $hoje !== null) {
+            $situacao = painelCompromissoDaOs($compromisso, $os->dataFinal ?? null, $hoje ?? date('Y-m-d'));
+            // Uma OS marcada como urgente pelo fluxo antigo continua visível como
+            // urgência mesmo sem compromisso estruturado.
+            $situacao['urgente'] = $situacao['urgente'] || (int) ($os->urgente ?? 0) === 1;
+            $evento['extendedProps']['compromisso'] = $situacao;
+            // HOM-12/HOM-15: a urgência é identidade visual própria, não um status.
+            // O calendário pinta o evento em rosa/magenta quando ela existe, mantendo
+            // o rótulo de atraso no texto — urgência e atrasado coexistem.
+            $evento['extendedProps']['urgente'] = (bool) $situacao['urgente'];
+            $evento['extendedProps']['atrasado'] = (bool) ($situacao['atrasado'] ?? false);
+            // HOM-12: `variante` continua sendo a do STATUS (a cor própria da urgência é
+            // escolhida pelo cliente a partir de `urgente`, e o status permanece
+            // distinguível pela borda). Sobrescrever a variante aqui apagaria a
+            // informação de status do payload, exatamente o que a restrição
+            // "não modificar as cores dos status existentes" veda.
+            // O modal do painel preenche campos planos por textContent; um texto
+            // pronto evita que a view reimplemente a regra de rótulo.
+            $evento['extendedProps']['prazo'] = painelTextoPrazoDaAgenda($situacao);
+            // Fonte única de verdade da agenda: com compromisso ativo, o evento é
+            // posicionado pela data prometida. Sem compromisso, nada muda (o feed
+            // continua na previsão legada), então nenhuma OS existente desaparece.
+            if ($situacao['origem'] === 'compromisso') {
+                $evento['start'] = $situacao['prometida'];
+            }
+            $titulo = $evento['title'];
+            $marcas = [];
+            if ($situacao['urgente']) {
+                $marcas[] = 'URGENTE';
+            }
+            if ($situacao['atrasado']) {
+                $marcas[] = 'ATRASADO';
+            }
+            // urgência e atraso precisam aparecer juntos quando ambos existem
+            if ($marcas !== []) {
+                $evento['title'] = $titulo . ' · ' . implode(' + ', $marcas);
+            }
+        }
+
+        return $evento;
+    }
+}
+
+if (! function_exists('painelCompromissoDaOs')) {
+    /**
+     * Situação de prazo de uma OS para a agenda, derivada do compromisso canônico
+     * (nunca de `os.dataFinal`, que é a previsão legada). Sem compromisso ativo a
+     * OS aparece como "sem compromisso definido" — nunca como "em dia" inventado.
+     *
+     * @param  array<string,mixed>|null  $compromisso  linha ativa de os_compromissos
+     * @param  ?string  $dataFinal  previsão legada, usada só para rotular legado
+     * @param  string  $hoje  Y-m-d do fuso operacional
+     * @return array<string,string|bool|null>
+     */
+    function painelCompromissoDaOs(?array $compromisso, ?string $dataFinal, string $hoje): array
+    {
+        // Bibliotecas do CI3 não têm autoload de classe: o helper é carregado em
+        // qualquer tela e precisa da função pura de data disponível aqui.
+        require_once APPPATH . 'libraries/Os_compromisso_prazo.php';
+        // Normaliza antes de comparar: string que não é data (dado legado ou
+        // corrompido) não pode virar "em dia" por comparação lexicográfica.
+        $prazo = Os_compromisso_prazo::normalizarData($compromisso['data_comprometida'] ?? null);
+        if ($prazo === null) {
+            $legado = Os_compromisso_prazo::normalizarData($dataFinal);
+
+            return [
+                'estado' => 'sem_compromisso',
+                'rotulo' => 'Sem compromisso definido',
+                'urgente' => false,
+                'atrasado' => false,
+                'venceHoje' => false,
+                'prometida' => null,
+                'prometidaBr' => null,
+                'origem' => $legado !== null ? 'previsao_legada' : 'nenhuma',
+                'etapa' => null,
+            ];
+        }
+        $urgente = (string) ($compromisso['urgencia'] ?? '') === 'urgente';
+        $atrasado = $prazo < $hoje;
+        $venceHoje = $prazo === $hoje;
+        $estado = $atrasado ? 'atrasado' : ($venceHoje ? 'vence_hoje' : 'em_dia');
+        $rotulos = [
+            'atrasado' => 'Atrasado',
+            'vence_hoje' => 'Vence hoje',
+            'em_dia' => 'Em dia',
+        ];
+
+        return [
+            'estado' => $estado,
+            'rotulo' => $rotulos[$estado],
+            'urgente' => $urgente,
+            'atrasado' => $atrasado,
+            'venceHoje' => $venceHoje,
+            'prometida' => $prazo,
+            'prometidaBr' => dataBr($prazo),
+            'origem' => 'compromisso',
+            'etapa' => isset($compromisso['etapa']) ? (string) $compromisso['etapa'] : null,
+        ];
+    }
+}
+
+if (! function_exists('painelTextoPrazoDaAgenda')) {
+    /**
+     * Frase curta de prazo para a agenda/modal. Urgência e atraso são informados
+     * juntos quando ambos existem, e nunca dependem só de cor (T18).
+     *
+     * @param  array<string,mixed>  $situacao  saída de painelCompromissoDaOs()
+     */
+    function painelTextoPrazoDaAgenda(array $situacao): string
+    {
+        if (($situacao['origem'] ?? '') !== 'compromisso') {
+            return (string) ($situacao['rotulo'] ?? 'Sem compromisso definido');
+        }
+        $partes = [(string) ($situacao['rotulo'] ?? '')];
+        if (! empty($situacao['urgente'])) {
+            $partes[] = 'urgente';
+        }
+        if (! empty($situacao['prometidaBr'])) {
+            $partes[] = 'prometida em ' . $situacao['prometidaBr'];
+        }
+        $partes = array_values(array_filter($partes, static fn (string $p): bool => $p !== ''));
+
+        return implode(' · ', $partes);
+    }
+}
+
+if (! function_exists('painelRadarQualidade')) {
+    /**
+     * Apresentação do Radar de Qualidade a partir do agregado canônico do serviço.
+     *
+     * Não calcula nada: só traduz. Por isso a amostra insuficiente continua
+     * aparecendo como "Sem dados suficientes" (nunca 100% fictício, T48) e os
+     * percentuais vêm prontos do serviço com numerador e denominador.
+     *
+     * @param  array<string,mixed>|null  $agregado
+     * @return array<string,mixed>|null
+     */
+    function painelRadarQualidade(?array $agregado): ?array
+    {
+        if ($agregado === null || ! isset($agregado['pontualidade_tecnica'], $agregado['confiabilidade_atendimento'])) {
+            return null;
+        }
+        $medidor = static function (array $ind, string $rotulo) use ($agregado): array {
+            $semDados = (bool) ($agregado['sem_dados'] ?? false);
+            $reduzida = (bool) ($agregado['amostra_reduzida'] ?? false);
+            $percentual = $ind['percentual'] ?? null;
+
+            return [
+                'rotulo' => $rotulo,
+                'percentual' => $percentual,
+                // HOM-13: com 1+ avaliável o número REAL aparece; só com zero
+                // avaliáveis é "Sem dados suficientes". Amostra reduzida é aviso
+                // que acompanha o número, nunca substituto dele.
+                'valorTexto' => $semDados || $percentual === null
+                    ? 'Sem dados suficientes'
+                    : number_format((float) $percentual, 1, ',', '.') . '%',
+                'numerador' => (int) ($ind['numerador'] ?? 0),
+                'denominador' => (int) ($ind['denominador'] ?? 0),
+                'amostra_reduzida' => $reduzida,
+                'formula' => (string) ($ind['formula'] ?? ''),
+                'meta' => isset($ind['meta']) ? (float) $ind['meta'] : null,
+                'variante' => $semDados || $percentual === null
+                    ? 'neutral'
+                    : ($percentual >= 90 ? 'success' : ($percentual >= 70 ? 'warning' : 'danger')),
+            ];
+        };
+        $balde = (array) ($agregado['distribuicao'] ?? []);
+        $rotulos = [
+            'adiantado' => 'Cumprido antecipadamente',
+            'em_dia' => 'Cumprido na data prometida',
+            'renegociado_tempestivo' => 'Renegociado a tempo, com acordo',
+            'atrasado' => 'Cumprido com atraso',
+            'renegociado_tardio' => 'Renegociação após o vencimento',
+            'vencido_sem_resposta' => 'Vencido sem resposta tempestiva',
+            'cancelado' => 'Cancelado (categoria separada)',
+            'pendente_no_prazo' => 'Ainda pendente dentro do prazo',
+            'sem_prova' => 'Sem evidência de cumprimento',
+        ];
+        $distribuicao = [];
+        foreach ($rotulos as $chave => $rotulo) {
+            if (isset($balde[$chave]) && (int) $balde[$chave] > 0) {
+                $distribuicao[] = ['chave' => $chave, 'rotulo' => $rotulo, 'total' => (int) $balde[$chave]];
+            }
+        }
+
+        return [
+            'pontualidade' => $medidor((array) $agregado['pontualidade_tecnica'], 'Pontualidade técnica'),
+            'confiabilidade' => $medidor((array) $agregado['confiabilidade_atendimento'], 'Confiabilidade no atendimento'),
+            'sem_dados' => (bool) ($agregado['sem_dados'] ?? false),
+            'amostra_reduzida' => (bool) ($agregado['amostra_reduzida'] ?? false),
+            'rotulo_amostra' => (string) ($agregado['rotulo_amostra'] ?? ''),
+            'periodo' => (array) ($agregado['periodo'] ?? []),
+            'distribuicao' => $distribuicao,
+            'excluidos' => (array) ($agregado['excluidos'] ?? []),
+            'antecipacao_media' => $agregado['antecipacao_media_dias_uteis'] ?? null,
+            'atraso_medio' => $agregado['atraso_medio_dias_uteis'] ?? null,
+            'urgentes' => (int) ($agregado['urgencia']['urgentes'] ?? 0),
+            'referencia' => (string) ($agregado['referencia'] ?? ''),
         ];
     }
 }
@@ -362,5 +636,103 @@ if (! function_exists('painelDataPorExtenso')) {
         $meses = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 
         return $dias[(int) date('w', $instante)] . ', ' . (int) date('j', $instante) . ' de ' . $meses[(int) date('n', $instante) - 1] . ' de ' . date('Y', $instante);
+    }
+}
+
+if (! function_exists('painelIndicadorUrgenciaDia')) {
+    /**
+     * Indicador visual de urgência do resumo diário da agenda.
+     *
+     * É o único fragmento de HTML confiável do resumo: o raio magenta (símbolo
+     * `zap` do sprite Lucide) mais a contagem. Recebe um inteiro já resolvido,
+     * então o único valor dinâmico é numérico e ainda assim passa por e().
+     *
+     * @return HtmlSeguro|null null quando não há urgência no dia
+     */
+    function painelIndicadorUrgenciaDia(int $urgentes): ?HtmlSeguro
+    {
+        if ($urgentes < 1) {
+            return null;
+        }
+
+        return new HtmlSeguro(
+            '<span class="inline-flex items-center gap-1 rounded-full bg-urgencia-soft px-2 py-0.5 font-medium text-urgencia-ink" title="OS urgente neste dia">'
+            . '<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true" class="shrink-0"><use href="'
+            . e(iconeSpriteHref('zap'))
+            . '"></use></svg>'
+            . e((string) $urgentes) . ' urgente(s)</span>'
+        );
+    }
+}
+
+if (! function_exists('painelResumoAgendaHtml')) {
+    /**
+     * Linha-resumo da agenda do painel ("3 compromissos hoje · 3 de 3 vagas
+     * usadas · [raio] 1 urgente · 4 vencidos sem resposta").
+     *
+     * BUG-AGENDA-01: a versão anterior fazia `e(implode(' · ', [...]))` com um
+     * HtmlSeguro dentro do array. O implode() converte o objeto em string crua
+     * (Stringable::__toString) e o e() do conjunto escapava a marcação confiável
+     * junto com os textos — o span e o svg apareciam como código literal na
+     * tela sempre que havia OS urgente no dia.
+     *
+     * Aqui a separação é explícita: cada texto dinâmico é escapado
+     * individualmente com e(); números são coagidos a int; e o único componente
+     * visual confiável (o indicador de urgência) entra como HtmlSeguro já
+     * montado. A junção acontece depois, sobre partes comprovadamente seguras,
+     * e o resultado volta marcado como HtmlSeguro — em nenhum momento texto do
+     * usuário é impresso sem escape.
+     *
+     * @param  array<string,mixed> $resumo retorno de Os_compromisso_service::resumoDoDia()
+     */
+    function painelResumoAgendaHtml(array $resumo): HtmlSeguro
+    {
+        $diaUtil = ! empty($resumo['dia_util']);
+        $programado = (int) ($resumo['programado'] ?? 0);
+        $capacidade = (int) ($resumo['capacidade'] ?? 0);
+        $vagas = (int) ($resumo['vagas'] ?? 0);
+        $capacidadeValida = ! empty($resumo['capacidade_valida']);
+        $urgentes = (int) ($resumo['urgentes'] ?? 0);
+        $vencidos = (int) ($resumo['vencidos'] ?? 0);
+        $aguardandoRetirada = (int) ($resumo['aguardando_retirada'] ?? 0);
+
+        /** Partes já seguras: texto passa por e(), HTML confiável já vem montado. */
+        $partes = [];
+
+        if (! $diaUtil) {
+            $partes[] = e('Hoje é fim de semana (sem reservas normais)');
+        }
+
+        $partes[] = $programado > 0
+            ? e($programado . ' compromisso(s) hoje')
+            : e('Nenhum compromisso prometido hoje');
+
+        // vagas só fazem sentido num dia útil com capacidade válida:
+        // num fim de semana "0 vagas" não significa agenda cheia
+        if ($diaUtil && $capacidade > 0 && $capacidadeValida) {
+            $partes[] = e(($capacidade - $vagas) . ' de ' . $capacidade . ' vagas usadas');
+        }
+
+        if ($diaUtil && $vagas > 0) {
+            $partes[] = e($vagas . ' vaga(s) livre(s)');
+        }
+
+        // HOM-12: a urgência tem identidade visual própria também na agenda
+        // diária, com texto (não só cor). Este é o único trecho de HTML
+        // confiável da linha e por isso é composto fora do e() do conjunto.
+        $indicadorUrgencia = painelIndicadorUrgenciaDia($urgentes);
+        if ($indicadorUrgencia !== null) {
+            $partes[] = (string) $indicadorUrgencia;
+        }
+
+        if ($vencidos > 0) {
+            $partes[] = e($vencidos . ' vencido(s) sem resposta');
+        }
+
+        if ($aguardandoRetirada > 0) {
+            $partes[] = e($aguardandoRetirada . ' aguardando retirada');
+        }
+
+        return new HtmlSeguro(implode(' · ', $partes));
     }
 }

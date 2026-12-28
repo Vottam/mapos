@@ -6,10 +6,20 @@ if (! defined('BASEPATH')) {
 
 class Os extends MY_Controller
 {
-    /** Filtros da listagem, na query string (listagemFiltros()). */
+    /**
+     * Filtros da listagem, na query string (listagemFiltros()).
+     *
+     * `status` aceita os atalhos de grupo (andamento, orcamento, revisao) e os
+     * 7 status operacionais definitivos. Faturado e Entregue continuam aceitos
+     * apenas como LEITURA de histórico, enquanto existirem OS legadas ainda não
+     * regularizadas — nunca como atribuição. Negociação e Aprovado foram
+     * removidos da lista operacional definitiva e não são aceitos aqui.
+     */
     public const FILTROS = [
         'pesquisa' => 'texto',
-        'status' => ['andamento', 'orcamento', 'Orçamento', 'Negociação', 'Aberto', 'Aprovado', 'Em Andamento', 'Aguardando Peças', 'Finalizado', 'Faturado', 'Cancelado', 'Entregue', 'Sem Conserto'],
+        'status' => ['andamento', 'orcamento', 'revisao', 'Aberto', 'Orçamento', 'Em Andamento', 'Aguardando Peças', 'Finalizado', 'Cancelado', 'Sem Conserto', 'Faturado', 'Entregue'],
+        'entrega' => ['entregues', 'nao_entregues'],
+        'faturamento' => ['faturados', 'sem_faturamento'],
         'de' => 'texto',
         'ate' => 'texto',
     ];
@@ -17,7 +27,7 @@ class Os extends MY_Controller
     public function __construct()
     {
         parent::__construct();
-        $this->load->helper(['form', 'os', 'clientes', 'painel']);
+        $this->load->helper(['form', 'os', 'clientes', 'painel', 'status']);
         $this->load->model('os_model');
         $this->load->model('equipamentos_model');
         $this->load->library('email');
@@ -35,18 +45,120 @@ class Os extends MY_Controller
     }
 
     /**
+     * Um valor de ?status= pode ser usado como FILTRO (leitura) da listagem de OS?
+     *
+     * Aceita os 7 status operacionais definitivos e, enquanto existirem OS
+     * legadas ainda não regularizadas, também Faturado/Entregue — puramente
+     * como leitura de histórico, nunca como atribuição. Um status operacional
+     * removido (Negociação/Aprovado) só é aceito como filtro se REALMENTE
+     * existir registro com esse status no banco, para que nenhuma OS real fique
+     * inalcançável por filtro; hoje não há nenhum registro assim, então esses
+     * valores são simplesmente ignorados.
+     */
+    private function statusAceitoComoFiltro(string $status): bool
+    {
+        if (osStatusOperacionalValido($status) || osStatusLegadoNaoOperacional($status)) {
+            return true;
+        }
+        if (! osStatusRemovidoNaoAtribuivel($status)) {
+            return false;
+        }
+
+        return $this->db->where('status', $status)->count_all_results('os') > 0;
+    }
+
+    /**
+     * Causa efetiva do conflito, num vocabulário que a view sabe nomear. Antes
+     * deste mapeamento o `motivo` vinha do calendário (`fim_de_semana`, vazio) e a
+     * view caía no rótulo de capacidade: o screenshot do proprietário mostrava
+     * "As vagas deste dia foram preenchidas" para uma recusa que era, na verdade,
+     * data passada/fim de semana. Nunca inventar motivo: cada código tem frase própria.
+     *
+     * @param array<string,mixed>|null $situacao
+     */
+    private function motivoDoConflito(string $codigo, ?array $situacao): string
+    {
+        $motivoCalendario = (string) ($situacao['motivo'] ?? '');
+        if ($codigo === 'data_passada') {
+            return 'data_passada';
+        }
+        if ($codigo === 'sem_capacidade') {
+            return 'sem_capacidade';
+        }
+        if ($codigo === 'capacidade_invalida') {
+            return 'cobertura_insuficiente';
+        }
+        if (in_array($codigo, ['dia_feriado', 'dia_fechado', 'dia_folga', 'dia_nao_util'], true)) {
+            return $codigo;
+        }
+        if (in_array($motivoCalendario, ['feriado', 'fechamento', 'folga_declarada', 'fim_de_semana', 'nao_util'], true)) {
+            return 'dia_nao_util';
+        }
+
+        return $motivoCalendario !== '' ? $motivoCalendario : 'sem_capacidade';
+    }
+
+    /**
+     * Conflito de disponibilidade vindo do serviço (a vaga do dia se esgotou ou o
+     * dia deixou de ser útil durante o preenchimento). Guarda o essencial para a
+     * view abrir o modal com o calendário do mês certo: a data recusada, o motivo
+     * e a sugestão calculada no MESMO serviço. Não reserva nada, não muda data e
+     * não limpa POST — a preservação dos dados vem do re-render comum do
+     * formulário, e o próximo envio revalida no servidor.
+     *
+     * @param array<string,mixed> $resultado saída de criarOsComCompromisso/garantirCompromisso/renegociar
+     */
+    private function registrarConflitoDeAgenda(array $resultado, ?string $dataTentada): void
+    {
+        $codigo = (string) ($resultado['codigo'] ?? '');
+        if (! in_array($codigo, ['sem_capacidade', 'dia_feriado', 'dia_fechado', 'dia_folga', 'dia_nao_util', 'conflito_agenda', 'data_passada', 'urgencia_necessaria', 'capacidade_invalida'], true)) {
+            return;
+        }
+        $situacao = is_array($resultado['situacao'] ?? null) ? $resultado['situacao'] : (is_array($resultado['disponibilidade']['situacao'] ?? null) ? $resultado['disponibilidade']['situacao'] : null);
+        $sugestao = is_array($resultado['sugestao'] ?? null) ? $resultado['sugestao'] : (is_array($resultado['disponibilidade']['sugestao'] ?? null) ? $resultado['disponibilidade']['sugestao'] : null);
+
+        $this->data['conflito_disponibilidade'] = [
+            'codigo' => $codigo,
+            'data' => $dataTentada ?: (string) ($resultado['disponibilidade']['data'] ?? ''),
+            'mensagem' => (string) ($resultado['mensagem'] ?? ''),
+            'motivo' => $this->motivoDoConflito($codigo, $situacao),
+            'feriado_nome' => $situacao['nome'] ?? null,
+            'sugestao' => (string) ($sugestao['data'] ?? ''),
+            'sugestao_com_vaga' => (bool) ($sugestao['com_vaga'] ?? false),
+            'disponibilidade' => is_array($resultado['disponibilidade'] ?? null) ? $resultado['disponibilidade'] : null,
+            'url_calendario' => site_url('mapos/calendarioDisponibilidade'),
+        ];
+    }
+
+    /**
      * O formulário v5 usa input type=date (AAAA-MM-DD). A conversão antiga
      * esperava barras e podia gravar uma data corrompida ao editar.
+     *
+     * `dataFinal` deixou de ser campo do operador: a fonte do compromisso é a
+     * promessa canônica (`os_compromissos.data_comprometida`). Por isso a data
+     * legada NÃO é mais lida do POST nem regravada pelo formulário — continuar
+     * escrevendo-a a partir de um campo ausente zeraria a referência histórica de
+     * toda OS editada. O que o formulário decide hoje é apenas a data inicial.
      */
     private function datasDoFormulario(): ?array
     {
         $dataInicial = osDataParaBanco($this->input->post('dataInicial'));
-        $dataFinal = osDataParaBanco($this->input->post('dataFinal'));
-        if ($dataInicial === null || ($dataFinal !== null && $dataFinal < $dataInicial)) {
+        if ($dataInicial === null) {
             return null;
         }
 
-        return ['dataInicial' => $dataInicial, 'dataFinal' => $dataFinal];
+        return ['dataInicial' => $dataInicial, 'dataFinal' => null];
+    }
+
+    /** Data prometida vem de um campo próprio; dataFinal continua sendo previsão comercial legada. */
+    private function normalizarDataPrometidaPost(): ?string
+    {
+        $valor = $this->input->post('dataPrometida');
+        if (! is_scalar($valor) || trim((string) $valor) === '') {
+            return null;
+        }
+
+        return osDataParaBanco((string) $valor);
     }
 
     private function gerarTokenCriacaoOs()
@@ -275,6 +387,9 @@ class Os extends MY_Controller
 
         $pesquisa = is_scalar($this->input->get('pesquisa')) ? trim((string) $this->input->get('pesquisa')) : '';
         $status = is_scalar($this->input->get('status')) ? trim((string) $this->input->get('status')) : '';
+        $entrega = is_scalar($this->input->get('entrega')) ? trim((string) $this->input->get('entrega')) : '';
+        $faturamento = is_scalar($this->input->get('faturamento')) ? trim((string) $this->input->get('faturamento')) : '';
+        $revisao = is_scalar($this->input->get('revisao')) ? trim((string) $this->input->get('revisao')) : '';
         $de = $normalizarData($this->input->get('de') ?: $this->input->get('data'));
         $ate = $normalizarData($this->input->get('ate') ?: $this->input->get('data2'));
         $filtros = [];
@@ -284,9 +399,24 @@ class Os extends MY_Controller
             $filtros['pesquisa'] = $pesquisa;
             $where_array['pesquisa'] = $pesquisa;
         }
-        if ($status !== '' && isset(OS_STATUS_VARIANTES[$status])) {
+        if ($status !== '' && $this->statusAceitoComoFiltro($status)) {
             $filtros['status'] = $status;
             $where_array['status'] = [$status];
+        }
+        if (in_array($entrega, ['entregues', 'nao_entregues'], true)) {
+            $filtros['entrega'] = $entrega;
+            $where_array['entrega'] = $entrega;
+        }
+        if (in_array($faturamento, ['faturados', 'sem_faturamento'], true)) {
+            $filtros['faturamento'] = $faturamento;
+            $where_array['faturamento'] = $faturamento;
+        }
+        if ($revisao === 'pendente' || $status === 'revisao') {
+            $filtros['revisao'] = 'pendente';
+            $where_array['revisao_pendente'] = true;
+            if ($status === 'revisao') {
+                unset($filtros['status'], $where_array['status']);
+            }
         }
         if ($de !== null) {
             $filtros['de'] = $de;
@@ -298,9 +428,14 @@ class Os extends MY_Controller
         }
 
         $statusVisiveis = osStatusVisiveis($this->data['configuration']['os_status_list'] ?? null);
-        $semFiltroDeStatus = $pesquisa === '' && $status === '';
+        $semFiltroDeStatus = $pesquisa === '' && $status === '' && $revisao === '' && $entrega === '' && $faturamento === '';
         if ($semFiltroDeStatus && $statusVisiveis !== null) {
-            $where_array['status'] = $statusVisiveis;
+            // OS legadas indeterminadas em revisão continuam visíveis na listagem geral (OPS-05).
+            if ($this->db->field_exists('revisao_status_pendente', 'os')) {
+                $where_array['status_ou_revisao'] = $statusVisiveis;
+            } else {
+                $where_array['status'] = $statusVisiveis;
+            }
         }
 
         $total = $this->os_model->countOs($where_array);
@@ -327,6 +462,20 @@ class Os extends MY_Controller
         $paraCentavos = static function ($valor) {
             return (int) round((float) $valor * 100, 0, PHP_ROUND_HALF_UP);
         };
+
+        // Promessa canônica em lote (uma consulta, não um SELECT por OS): a coluna
+        // "Data prometida" da listagem vem de `os_compromissos`, não de `dataFinal`.
+        // Sem schema de compromissos o mapa fica vazio e a view cai na referência
+        // legado — degradação explícita, nunca 500.
+        $promessas = [];
+        if ($this->data['results'] !== []) {
+            require_once APPPATH . 'models/Os_compromisso_model.php';
+            $modeloCompromisso = new Os_compromisso_model(['db' => $this->db]);
+            $promessas = $modeloCompromisso->promessaVigentePorOsLote(
+                array_map(static fn ($os): int => (int) $os->idOs, $this->data['results'])
+            );
+        }
+
         foreach ($this->data['results'] as $resultado) {
             $valorBrutoCentavos = $paraCentavos($resultado->totalProdutos) + $paraCentavos($resultado->totalServicos);
             $valorFinalRegistradoCentavos = $paraCentavos($resultado->valor_desconto);
@@ -336,6 +485,10 @@ class Os extends MY_Controller
             $resultado->total = (float) $resultado->totalProdutos + (float) $resultado->totalServicos;
             $resultado->valorLiquido = ($valorBaseCentavos - $custoComponentesCentavos) / 100;
             $resultado->vtFaturado = (float) ($resultado->valor_faturado_real ?? 0);
+            // Promessa canônica da linha: a view lê `compromisso_vigente` e deriva a
+            // data exibida. `dataFinal` continua no objeto apenas como referência
+            // legado de compatibilidade (garantia histórica), não como fonte.
+            $resultado->compromisso_vigente = $promessas[(int) $resultado->idOs] ?? null;
 
             // vencimento geral por item para listagem
             $vencP = ($resultado->vencimento_produtos ?? null);
@@ -343,10 +496,16 @@ class Os extends MY_Controller
             $resultado->vencimento_geral = garantiaMaiorData($vencP !== null ? substr((string) $vencP, 0, 10) : null, $vencS !== null ? substr((string) $vencS, 0, 10) : null);
         }
 
+        // HOM-15: a listagem precisa da data operacional do servidor para distinguir
+        // urgência de atraso na célula "Data Prometida". O relógio do navegador não
+        // serve: fuso diferente faria "hoje" significar duas coisas na mesma tela.
+        require_once APPPATH . 'libraries/Os_compromisso_prazo.php';
+        $this->data['hoje'] = (new DateTimeImmutable('now', Os_compromisso_prazo::zona()))->format('Y-m-d');
         $this->data['filtros'] = $filtros;
         $this->data['total'] = $total;
         $this->data['status_ocultos'] = $semFiltroDeStatus && $statusVisiveis !== null
-            && array_diff(array_keys(OS_STATUS_VARIANTES), $statusVisiveis) !== [];
+            && array_diff(OS_STATUS_OPERACIONAIS_IDS, $statusVisiveis) !== [];
+        $this->data['pendentes_revisao_status'] = $this->os_model->countPendentesRevisaoStatus();
         $paginaBase = (string) (parse_url(site_url('os/gerenciar'), PHP_URL_PATH) ?: '/index.php/os/gerenciar');
         $this->data['paginacao'] = $this->paginacao($paginaBase, $total, $offset, null, $filtros);
         $this->data['pode'] = [
@@ -378,6 +537,10 @@ class Os extends MY_Controller
         $this->data['custom_error'] = '';
         $this->data['equipamento'] = null;
         $this->data['serialInternoSugerido'] = $this->os_model->getProximoSerialInternoEstimado();
+        $this->load->library('Os_compromisso_service');
+        $compromissoService = new Os_compromisso_service(['db' => $this->db]);
+        $sugestaoPromessa = $compromissoService->sugerirData();
+        $this->data['data_prometida_sugerida'] = $sugestaoPromessa['data'] ?? null;
         $this->data['os_create_token'] = $this->obterTokenCriacaoOs();
 
         if ($this->input->method(true) === 'POST') {
@@ -390,14 +553,22 @@ class Os extends MY_Controller
             }
         }
 
+        $statusAdicionarPostado = trim((string) $this->input->post('status'));
+        $statusAdicionarInvalido = $this->input->post('status') !== null && ! osStatusOperacionalValido($statusAdicionarPostado);
         $postFormulario = $this->postDoFormulario();
         $datasPostadas = $postFormulario !== null ? $this->datasDoFormulario() : null;
         $datasInvalidas = $postFormulario !== null && $datasPostadas === null;
-        if ($postFormulario === null || $this->form_validation->run('os') == false || $datasInvalidas) {
+        if ($postFormulario === null || $this->form_validation->run('os') == false || $datasInvalidas || $statusAdicionarInvalido) {
             $errosValidacao = (string) validation_errors();
-            $this->data['custom_error'] = $errosValidacao !== ''
-                ? '<div class="form_error">' . $errosValidacao . '</div>'
+            $erroStatusAdd = $statusAdicionarInvalido
+                ? '<p>' . osMensagemStatusNaoAtribuivel($statusAdicionarPostado) . '</p>'
+                : '';
+            $this->data['custom_error'] = ($errosValidacao !== '' || $erroStatusAdd !== '')
+                ? '<div class="form_error">' . $errosValidacao . $erroStatusAdd . '</div>'
                 : ($datasInvalidas ? '<div class="form_error"><p>Informe um intervalo de datas válido para a OS.</p></div>' : false);
+            if ($statusAdicionarInvalido) {
+                $this->data['erros']['status'] = 'Escolha um dos 7 status operacionais válidos da lista.';
+            }
         } else {
             $dataInicial = $datasPostadas['dataInicial'];
             $dataFinal = $datasPostadas['dataFinal'];
@@ -408,11 +579,20 @@ class Os extends MY_Controller
             $equipamentoSelecionado = $equipamentoSelecionadoId ? $this->os_model->getEquipamentoByIdAndCliente($equipamentoSelecionadoId, $clienteId) : null;
             $serialInternoSugerido = $this->input->post('serial_interno_sugerido') === '1';
 
+            // Seleção inconsistente é erro dito ao operador, não situação para silenciar:
+            // o POST trouxe equipamento_id que não pertence ao cliente informado. A
+            // leitura antiga simplesmente descartava a seleção e a OS nascia sem
+            // equipamento — o efeito que o proprietário viu na listagem.
+            if ($equipamentoSelecionadoId !== null && $equipamentoSelecionadoId > 0 && $equipamentoSelecionado === null) {
+                $this->data['custom_error'] = '<div class="form_error"><p>' . html_escape('O equipamento selecionado não pertence a este cliente (ou foi removido). Reescolha o equipamento ou informe os dados de um novo; nada foi salvo.') . '</p></div>';
+            }
+
             $data = [
                 'dataInicial' => $dataInicial,
                 'clientes_id' => $clienteId,
                 'usuarios_id' => $this->input->post('usuarios_id'),
-                'dataFinal' => $dataFinal,
+                'dataPrometida' => $this->normalizarDataPrometidaPost(),
+                'urgente' => $this->input->post('urgente') ? 1 : 0,
                 'garantia' => set_value('garantia'),
                 'garantias_id' => $termoGarantiaId,
                 'descricaoProduto' => $this->input->post('descricaoProduto'),
@@ -430,23 +610,75 @@ class Os extends MY_Controller
                 'dataEntrega' => null,
             ]);
 
-            $this->consumirTokenCriacaoOs();
+            $this->load->library('Os_compromisso_service');
+            $compromissoService = new Os_compromisso_service(['db' => $this->db]);
+            $promessaPostada = $this->normalizarDataPrometidaPost();
+            $promessaBruta = $this->input->post('dataPrometida');
+            if ($promessaBruta !== null && trim((string) $promessaBruta) !== '' && $promessaPostada === null) {
+                $this->data['custom_error'] = '<div class="form_error"><p>A data prometida está inválida. Use o seletor de data (AAAA-MM-DD).</p></div>';
+            }
+            $sugestaoPromessa = $compromissoService->sugerirData();
+            $dataPrometida = $promessaPostada ?? ($sugestaoPromessa['data'] ?? null);
+            if ($this->data['custom_error'] !== '') {
+                $dataPrometida = null;
+            }
+            if ($this->data['custom_error'] === '' && $dataPrometida !== null) {
+                // Unidade C: o equipamento passa a ser gravado dentro da MESMA transação
+                // de OS+promessa. Antes ele vinha depois do commit, então uma falha nessa
+                // etapa deixava OS e vaga persistidas sem equipamento (ou com o default
+                // 'Não informado' + serial interno) — o padrão das OS 1293/1295.
+                // criarOsComCompromisso() já aceita $posInsercao exatamente para isso, e o
+                // CI3 aninha transações por contador: trans_start/trans_complete internos
+                // não confirmam nada por conta própria.
+                $erroEquipamento = null;
+                $criada = $compromissoService->criarOsComCompromisso($data, [
+                    'data' => $dataPrometida,
+                    'etapa' => 'diagnostico',
+                    'urgente' => (int) ($data['urgente'] ?? 0) === 1,
+                    'usuarios_id' => (int) $data['usuarios_id'],
+                ], function (int $idOs) use ($clienteId, $equipamentoData, $equipamentoSelecionado, $serialInternoSugerido, &$erroEquipamento): bool {
+                    $resultado = $this->salvarOuVincularEquipamentoOs($idOs, $clienteId, $equipamentoData, $equipamentoSelecionado, null, $serialInternoSugerido);
+                    if ($resultado === false) {
+                        $erroEquipamento = 'Não foi possível salvar o equipamento da OS. Nada foi gravado: confira os dados do equipamento e salve novamente.';
 
-            if (is_numeric($id = $this->os_model->add('os', $data, true))) {
-                $this->salvarOuVincularEquipamentoOs($id, $clienteId, $equipamentoData, $equipamentoSelecionado, null, $serialInternoSugerido);
+                        return false;
+                    }
+
+                    return true;
+                });
+                if (! ($criada['ok'] ?? false)) {
+                    $mensagemRecusa = $erroEquipamento ?: (string) ($criada['mensagem'] ?? 'Não foi possível reservar a data prometida.');
+                    $this->data['custom_error'] = '<div class="form_error"><p>' . html_escape($mensagemRecusa) . '</p></div>';
+                    // Conflito de agenda abre o calendário com a causa; falha de
+                    // gravação do equipamento não abre: seria motivo inventado.
+                    $this->registrarConflitoDeAgenda($criada, $dataPrometida);
+                }
+            } elseif ($this->data['custom_error'] === '') {
+                $this->data['custom_error'] = '<div class="form_error"><p>Não foi possível calcular a primeira data prometida. Revise a capacidade diária.</p></div>';
+            }
+
+            if (isset($criada) && ($criada['ok'] ?? false) && is_numeric($id = $criada['os_id'] ?? null)) {
+                // Vínculo do equipamento já persistido dentro da transação da criação
+                // (callback acima). Repeti-lo aqui regravaria o cadastro e reabriria a
+                // janela de inconsistência que a Unidade C fecha.
+                $this->consumirTokenCriacaoOs();
 
                 // Criação inicial não é uma mudança de status já persistida: sem aviso automático.
-
-
-                $this->session->set_flashdata('success', 'OS adicionada com sucesso, você pode adicionar produtos ou serviços a essa OS nas abas de Produtos e Serviços!');
+                $this->session->set_flashdata('success', 'OS adicionada com sucesso; promessa técnica inicial registrada.');
                 log_info('Adicionou uma OS. ID: ' . $id);
                 redirect(site_url('os/editar/') . $id);
             } else {
-                $this->data['custom_error'] = '<div class="alert">Ocorreu um erro.</div>';
+                $this->data['custom_error'] = $this->data['custom_error'] ?: '<div class="alert">Ocorreu um erro.</div>';
             }
         }
 
         $this->data['os'] = null;
+        $this->data['conflito_disponibilidade'] = $this->data['conflito_disponibilidade'] ?? null;
+        // §9 no navegador: o input precisa do dia operacional do servidor (não do
+        // relógio do cliente) e da promessa vigente, para aplicar o `min` correto e
+        // permitir salvar uma OS cuja promessa já venceu sem deslocá-la.
+        $this->data['hoje_operacional'] = $compromissoService->hoje();
+        $this->data['promessa_vigente'] = null;
         $this->data['valores'] = osValoresDoFormulario(
             $this->postDoFormulario(),
             null,
@@ -486,30 +718,86 @@ class Os extends MY_Controller
 
         $this->load->library('form_validation');
         $this->data['custom_error'] = '';
+        // HOM-14: veredito transacional declarado UMA única vez, no topo. Todo
+        // caminho (validação recusada, renegociação sem acordo, lock ocupado,
+        // conflito de capacidade, erro de persistência, rollback) termina com
+        // valor explícito; nada depende de uma variável que só existe dentro do
+        // ramo de sucesso. A notificação pós-commit só é alcançada quando o
+        // commit foi confirmado pelo driver (linha 859 já não lê indefinida).
+        $transacaoOk = false;
+        $this->load->library('Os_compromisso_service');
+        $compromissoService = new Os_compromisso_service(['db' => $this->db]);
+        $this->data['compromisso_ativo'] = $compromissoService->compromissoAtivo((int) $this->uri->segment(3));
+        // Finalização técnica canônica (evento próprio, não é dataFinal nem
+        // dataEntrega); nula quando o equipamento ainda não ficou pronto — e nula
+        // por definição nas OS Canceladas e Sem Conserto, que NÃO recebem
+        // finalização técnica (não se fabricar reparo bem-sucedido).
+        $this->data['finalizacao_tecnica'] = $compromissoService->finalizacaoTecnica((int) $this->uri->segment(3));
+        $this->data['data_prometida_sugerida'] = $this->data['compromisso_ativo']['data_comprometida'] ?? $compromissoService->sugerirData((int) $this->uri->segment(3))['data'];
+
+        // CORREÇÃO (missão TERMINAL_COMMITMENT_LIFECYCLE_FIX): a listagem exibia a
+        // última promessa HISTÓRICA e o formulário exibia a promessa ATIVA. Numa OS
+        // encerrada não há promessa ativa, então o campo aparecia VAZIO na edição
+        // enquanto a listagem mostrava a data — divergência real apontada pelo
+        // proprietário na OS 1296. Aqui as duas telas passam a ler a MESMA fonte,
+        // `promessaParaExibicao()`, e o formulário ainda fica sabendo se a promessa
+        // está encerrada, para não apresentá-la como promessa ativa.
+        $idOsTela = (int) $this->uri->segment(3);
+        $this->data['compromisso_exibicao'] = $this->data['compromisso_ativo'];
+        if (! is_array($this->data['compromisso_exibicao']) && $idOsTela > 0) {
+            $correnteCompromissos = $this->compromissosDaOsParaTela($idOsTela);
+            $this->data['compromisso_exibicao'] = osPromessaParaExibicao(
+                $correnteCompromissos['vigente'] ?? null,
+                (array) ($correnteCompromissos['linhas'] ?? [])
+            );
+        }
+        $this->data['promessa_encerrada'] = ! is_array($this->data['compromisso_ativo'])
+            && is_array($this->data['compromisso_exibicao']);
+
+        // Encerramento operacional: fonte canônica única para a tela da OS (§9).
+        $osParaEncerramento = $idOsTela > 0 ? $this->os_model->getById($idOsTela) : null;
+        $this->data['encerramento_operacional'] = $this->apurarEncerramentoOperacional(
+            is_object($osParaEncerramento) ? $osParaEncerramento : (object) [],
+            $this->data['compromisso_exibicao'],
+            $this->data['finalizacao_tecnica']
+        );
         $this->data['texto_de_notificacao'] = $this->data['configuration']['notifica_whats'];
         $this->data['equipamento'] = $this->os_model->getEquipamentoOs($this->uri->segment(3));
 
-        $this->data['editavel'] = $this->os_model->isEditable($this->input->post('idOs') ?: $this->uri->segment(3));
-        $osParaEdicao = $this->os_model->getById((int) $this->uri->segment(3));
+        $idOsEdicao = (int) ($this->input->post('idOs') ?: $this->uri->segment(3));
+        $osParaEdicao = $this->os_model->getById($idOsEdicao);
+        $this->data['editavel'] = $this->os_model->isEditable($idOsEdicao);
         $statusPostado = trim((string) $this->input->post('status'));
-        $entregaDeOsFaturada = $osParaEdicao
-            && (int) $osParaEdicao->faturado === 1
-            && strtolower(trim((string) $osParaEdicao->status)) === 'faturado'
-            && strtolower($statusPostado) === 'entregue';
-        if (! $this->data['editavel'] && ! $entregaDeOsFaturada) {
-            $this->session->set_flashdata('error', 'Esta OS já e seu status não pode ser alterado e nem suas informações atualizadas. Por favor abrir uma nova OS.');
+        if (! $this->data['editavel']) {
+            $this->session->set_flashdata('error', 'Esta OS já está faturada ou cancelada e sua edição está bloqueada pela política de controle de edições.');
 
             redirect(site_url('os'));
         }
 
+        $statusAtualLegado = ($osParaEdicao !== null && osStatusNaoAtribuivel((string) ($osParaEdicao->status ?? '')))
+            ? (string) $osParaEdicao->status
+            : null;
+        $mantendoLegadoInalterado = $statusAtualLegado !== null
+            && osStatusNaoAtribuivel($statusPostado)
+            && mb_strtolower($statusPostado, 'UTF-8') === mb_strtolower($statusAtualLegado, 'UTF-8');
+        $statusInvalidoOperacional = $this->input->post('status') !== null
+            && ! $mantendoLegadoInalterado
+            && ! osStatusOperacionalValido($statusPostado);
+
         $postFormulario = $this->postDoFormulario();
         $datasPostadas = $postFormulario !== null ? $this->datasDoFormulario() : null;
         $datasInvalidas = $postFormulario !== null && $datasPostadas === null;
-        if ($postFormulario === null || $this->form_validation->run('os') == false || $datasInvalidas) {
+        if ($postFormulario === null || $this->form_validation->run('os') == false || $datasInvalidas || $statusInvalidoOperacional) {
             $errosValidacao = (string) validation_errors();
-            $this->data['custom_error'] = $errosValidacao !== ''
-                ? '<div class="form_error">' . $errosValidacao . '</div>'
+            $erroStatusMsg = $statusInvalidoOperacional
+                ? '<p>' . osMensagemStatusNaoAtribuivel($statusPostado) . '</p>'
+                : '';
+            $this->data['custom_error'] = ($errosValidacao !== '' || $erroStatusMsg !== '')
+                ? '<div class="form_error">' . $errosValidacao . $erroStatusMsg . '</div>'
                 : ($datasInvalidas ? '<div class="form_error"><p>Informe um intervalo de datas válido para a OS.</p></div>' : false);
+            if ($statusInvalidoOperacional) {
+                $this->data['erros']['status'] = osMensagemStatusNaoAtribuivel($statusPostado);
+            }
         } else {
             $dataInicial = $datasPostadas['dataInicial'];
             $dataFinal = $datasPostadas['dataFinal'];
@@ -522,7 +810,7 @@ class Os extends MY_Controller
 
             $data = [
                 'dataInicial' => $dataInicial,
-                'dataFinal' => $dataFinal,
+                'urgente' => $this->input->post('urgente') ? 1 : 0,
                 'descricaoProduto' => $this->input->post('descricaoProduto'),
                 'defeito' => $this->input->post('defeito'),
                 'status' => $this->input->post('status'),
@@ -543,72 +831,219 @@ class Os extends MY_Controller
             $statusAnterior = $os->status;
             $statusNovo = $this->input->post('status');
             $statusObservadoAntesPersistencia = (string) $os->status;
-            $entregaSomenteStatus = $entregaDeOsFaturada;
-            if ($entregaSomenteStatus) {
-                // OS faturada: a retirada só pode mudar o status e a data efetiva.
-                $data = ['status' => $statusNovo];
+            // Em proposta pendente, `dataFinal` deve preservar somente a previsão legada anterior.
+            $dataPrometidaPostada = $this->normalizarDataPrometidaPost();
+            $ehPropostaSemAceite = mb_strtolower(trim((string) $this->input->post('situacao_negociacao')), 'UTF-8') === Os_compromisso_service::SITUACAO_PENDENCIA
+                && $this->input->post('acordo_cliente') !== '1';
+            if ($ehPropostaSemAceite) {
+                // A proposta segue em dataPrometida para o serviço; dataFinal preserva a projeção anterior.
+                $data['dataFinal'] = $os->dataFinal ?? null;
+            }
+            $entregaSomenteStatus = false;
+            // Preserva sempre as dimensões independentes (faturamento e entrega física) na edição.
+            $data['faturado'] = (int) ($os->faturado ?? 0);
+            $data['lancamento'] = $os->lancamento ?? null;
+            if ($this->db->field_exists('entrega_legado', 'os')) {
+                $data['entrega_legado'] = (int) ($os->entrega_legado ?? 0);
+            }
+            // Regularização de OS legada pendente de revisão: ao definir um dos 7 status operacionais definitivos,
+            // encerra a pendência de revisão preservando status_legado_original e trilha de auditoria (OPS-05).
+            if ($this->db->field_exists('revisao_status_pendente', 'os')
+                && (int) ($os->revisao_status_pendente ?? 0) === 1
+                && osStatusOperacionalValido((string) $statusNovo)
+            ) {
+                $data['revisao_status_pendente'] = 0;
+                $data['status_migrado_evidencia'] = 1;
+                $data['revisao_status_motivo'] = 'Status operacional regularizado manualmente pelo operador em ' . date('d/m/Y H:i') . '.';
             }
             $data = $this->os_model->dadosDaTransicaoDeEntrega($data, $os);
 
+            // Campos canônicos do compromisso: dataFinal continua sendo a previsão
+            // legada; somente dataPrometida solicita uma nova promessa/renegociação.
+            $this->load->library('Os_compromisso_service');
+            $compromissoService = new Os_compromisso_service(['db' => $this->db]);
+            $promessaBruta = $this->input->post('dataPrometida');
+            if ($promessaBruta !== null && trim((string) $promessaBruta) !== '' && $dataPrometidaPostada === null && ! $ehPropostaSemAceite) {
+                $this->data['custom_error'] = '<div class="form_error"><p>Data prometida inválida. Use AAAA-MM-DD.</p></div>';
+            }
+            $compromissoAntes = $compromissoService->compromissoAtivo((int) $this->input->post('idOs'));
+            $dataPrometidaPostada = $this->normalizarDataPrometidaPost();
+            $urgenteAntes = (int) ($os->urgente ?? 0) === 1;
+            $urgentePostada = (int) ($data['urgente'] ?? 0) === 1;
+            // Regularização de OS legada pendente: declarada ANTES da revisão de etapa,
+            // porque corrigir o registro histórico NÃO é transição operacional atual e
+            // não pode abrir modal retroativo (§9 da missão de revisão automática).
+            $regularizacaoStatusLegado = $this->db->field_exists('revisao_status_pendente', 'os')
+                && (int) ($os->revisao_status_pendente ?? 0) === 1
+                && osStatusOperacionalValido((string) $statusNovo);
+            // Acordo do cliente só é exigido quando JÁ existia uma promessa e ela
+            // muda: criar a primeira promessa de uma OS legada é regularização,
+            // não renegociação (F03).
+            $situacaoPostada = mb_strtolower(trim((string) $this->input->post('situacao_negociacao')), 'UTF-8');
+            $renegociacao = is_array($compromissoAntes)
+                && $dataPrometidaPostada !== null
+                && (string) $compromissoAntes['data_comprometida'] !== $dataPrometidaPostada;
+            $ehPropostaSemAceite = $renegociacao
+                && $situacaoPostada === Os_compromisso_service::SITUACAO_PENDENCIA
+                && $this->input->post('acordo_cliente') !== '1';
+            if ($renegociacao && ! $ehPropostaSemAceite) {
+                $faltam = [];
+                if ($situacaoPostada === '') {
+                    $faltam[] = 'a situação real do contato com o cliente';
+                }
+                if (trim((string) $this->input->post('motivo_renegociacao')) === '') {
+                    $faltam[] = 'o motivo da alteração';
+                }
+                if (trim((string) $this->input->post('justificativa_renegociacao')) === '') {
+                    $faltam[] = 'a descrição/justificativa da alteração';
+                }
+                // Canal é fato da comunicação: com "sem_contato realizado" não existe
+                // canal a declarar, e exigir um empurraria o operador para a mentira.
+                if ($situacaoPostada !== '' && ! in_array($situacaoPostada, Os_compromisso_service::SITUACOES_SEM_CANAL, true)
+                    && trim((string) $this->input->post('canal_negociacao')) === '') {
+                    $faltam[] = 'o canal de comunicação com o cliente';
+                }
+                if ($faltam !== []) {
+                    $this->data['custom_error'] = '<div class="form_error"><p>Alterar a data prometida exige ' . e(implode(', ', $faltam)) . '. A promessa vigente foi mantida e nada foi gravado.</p></div>';
+                    $this->data['data_prometida_atual'] = $compromissoAntes['data_comprometida'] ?? null;
+                    $this->data['renegociacao_incompleta'] = true;
+                    $this->data['negociacao_erro'] = 'Faltam informações na trilha: ' . implode(', ', $faltam) . '.';
+                    $this->data['negociacao_data_recusada'] = $dataPrometidaPostada ?? '';
+                }
+            }
+            // REVISÃO CONSCIENTE OBRIGATÓRIA (missão AUTOMATIC_COMMITMENT_REVIEW_ON_STATUS_TRANSITION):
+            // ingresso efetivo em Orçamento/Aguardando Peças exige decisão explícita sobre
+            // a promessa. O gate é do SERVIDOR: um POST direto sem decisão é recusado e o
+            // formulário reabre o modal automaticamente — nunca grava em silêncio (§9).
+            require_once APPPATH . 'libraries/Os_revisao_compromisso_status.php';
+            $revisaoExigida = Os_revisao_compromisso_status::exigeRevisao(
+                (string) $statusAnterior,
+                (string) $statusNovo,
+                $regularizacaoStatusLegado
+            );
+            $decisaoRevisao = Os_revisao_compromisso_status::normalizarDecisao(
+                $this->input->post('revisao_compromisso_status')
+            );
+            // Fluxo Único (§8/A25): se a promessa JÁ muda neste mesmo envio (renegociação
+            // ou primeira promessa), a decisão consciente é o próprio fluxo de negociação —
+            // nenhum segundo modal, nenhum segundo registro.
+            $promessaAlteradaNoEnvio = ($renegociacao && empty($this->data['renegociacao_incompleta']))
+                || ($dataPrometidaPostada !== null && ! is_array($compromissoAntes));
+            $revisaoResolvida = ! $revisaoExigida
+                || Os_revisao_compromisso_status::decisaoResolve(
+                    $decisaoRevisao,
+                    $compromissoAntes,
+                    $promessaAlteradaNoEnvio && $decisaoRevisao === Os_revisao_compromisso_status::DECISAO_NOVA_DATA
+                );
+            if (! $revisaoResolvida && $this->data['custom_error'] === '') {
+                $contextoRevisao = Os_revisao_compromisso_status::contexto(
+                    (string) $statusAnterior,
+                    (string) $statusNovo,
+                    $compromissoAntes,
+                    $compromissoService->hoje()
+                );
+                $this->data['custom_error'] = '<div class="form_error"><p>'
+                    . e('A mudança de ' . trim((string) $statusAnterior) . ' para ' . trim((string) $statusNovo)
+                        . ' exige revisão consciente da promessa: estabeleça uma nova data prometida ou confirme manter a atual. Nenhuma alteração foi gravada.')
+                    . '</p></div>';
+                $this->data['revisao_status_pendente'] = true;
+                $this->data['revisao_status_contexto'] = $contextoRevisao;
+                $this->data['negociacao_erro'] = 'Revisão de compromisso obrigatória: decida entre manter a data vigente ou informar uma nova data.';
+            }
+            // Todo dia envolvido precisa de lock ANTES da transação da OS: o dia da
+            // promessa vigente, o dia novo e o dia tocado por urgência.
+            $datasAgenda = [];
+            if (is_array($compromissoAntes)) {
+                $datasAgenda[] = (string) $compromissoAntes['data_comprometida'];
+            }
+            if ($dataPrometidaPostada !== null) {
+                $datasAgenda[] = $dataPrometidaPostada;
+            }
+            $datasAgenda = array_values(array_unique($datasAgenda));
+            $lockAgendaPreparado = false;
+            if ($this->data['custom_error'] === '' && $datasAgenda !== []) {
+                $preparo = $compromissoService->prepararEdicaoOs($datasAgenda, (int) $this->input->post('idOs'));
+                $lockAgendaPreparado = (bool) ($preparo['ok'] ?? false);
+                if (! $lockAgendaPreparado) {
+                    $this->data['custom_error'] = '<div class="form_error"><p>' . html_escape((string) ($preparo['mensagem'] ?? 'A agenda está sendo alterada. Tente novamente.')) . '</p></div>';
+                }
+            }
+
             // Verifica para poder fazer a devolução do produto para o estoque caso OS seja cancelada.
 
-            $this->db->trans_begin();
-            $osBloqueada = $this->db->query(
-                'SELECT * FROM os WHERE idOs = ? FOR UPDATE',
-                [(int) $this->input->post('idOs')]
-            )->row();
-            $osTransacaoValida = $osBloqueada !== null;
-            if ($osTransacaoValida) {
-                $os = $osBloqueada;
-                $statusAnterior = $osBloqueada->status;
-                $statusObservadoAntesPersistencia = (string) $osBloqueada->status;
-            }
-
-            $transacaoOk = false;
-            $estoqueTransacaoOk = $osTransacaoValida;
-            if ($estoqueTransacaoOk && strtolower($this->input->post('status')) == 'cancelado' && strtolower($os->status) != 'cancelado') {
-                $estoqueTransacaoOk = $this->devolucaoEstoque($this->input->post('idOs'));
-            }
-
-            if ($estoqueTransacaoOk && strtolower($os->status) == 'cancelado' && strtolower($this->input->post('status')) != 'cancelado') {
-                $estoqueTransacaoOk = $this->debitarEstoque($this->input->post('idOs'));
-            }
-
-            if (! $estoqueTransacaoOk) {
-                $this->db->trans_rollback();
-                $this->data['custom_error'] = $osTransacaoValida
-                    ? '<div class="form_error"><p>Não há estoque suficiente para reabrir a OS. A transação foi revertida.</p></div>'
-                    : '<div class="form_error"><p>A OS não está mais disponível. A transação foi revertida.</p></div>';
-            } elseif ($this->os_model->edit('os', $data, 'idOs', $this->input->post('idOs')) == true) {
-                $equipamentoResultado = true;
-                if (! $entregaSomenteStatus) {
-                    $equipamentoResultado = $this->salvarOuVincularEquipamentoOs($this->input->post('idOs'), $clienteId, $equipamentoData, $equipamentoSelecionado, $this->data['equipamento'], $serialInternoSugerido);
+            // HOM-14 — um único portador do resultado transacional. Antes, o
+            // veredito vivia dentro de cinco ninhos de `if` e os caminhos de
+            // rejeição (lock, estoque, edit(), equipamento) saíam dele: a
+            // leitura de `$transacaoOk` logo abaixo encontrava a variável
+            // indefinida (E_WARNING → ErrorException no ambiente de
+            // desenvolvimento) e, mesmo sem o warning, "sem commit" e
+            // "commit feito" não se distinguiam. Agora: a transação é aberta
+            // só quando há direito de abri-la, todo ramo que não chega ao
+            // commit passa por `desfazerEdicaoOs()`, o commit é confirmado
+            // pelo driver, e os locks da agenda saem num `finally`.
+            $transacaoAberta = false;
+            if (empty($this->data['custom_error']) && ($datasAgenda === [] || $lockAgendaPreparado)) {
+                $transacaoAberta = $this->db->trans_begin();
+                if (! $transacaoAberta) {
+                    $this->data['custom_error'] = '<div class="form_error"><p>Não foi possível iniciar a gravação da OS; nenhuma alteração foi salva.</p></div>';
                 }
+            }
 
-                if ($equipamentoResultado === false) {
-                    $this->db->trans_rollback();
-                    $this->data['custom_error'] = '<div class="form_error"><p>Não foi possível salvar os dados do equipamento. A OS não foi confirmada.</p></div>';
-                } else {
-                    $this->os_model->registrarStatus(
-                        (int) $this->input->post('idOs'),
-                        $statusAnterior,
-                        (string) $statusNovo,
-                        (int) $this->session->userdata('id_admin') ?: null
-                    );
-
-                    if ($this->db->trans_status() === false) {
-                        $this->db->trans_rollback();
-                        $this->data['custom_error'] = '<div class="form_error"><p>Ocorreu um erro transacional ao salvar a OS.</p></div>';
+            if ($transacaoAberta) {
+                try {
+                    $agendaBloqueada = ! $lockAgendaPreparado || $compromissoService->bloquearEdicaoOs($datasAgenda);
+                    if (! $agendaBloqueada) {
+                        $this->desfazerEdicaoOs('Não foi possível bloquear as datas da agenda; nenhuma alteração foi salva.');
                     } else {
-                        $this->db->trans_commit();
-                        $transacaoOk = true;
+                        $this->persistirEdicaoOs(
+                            $compromissoService,
+                            $data,
+                            $entregaSomenteStatus,
+                            $clienteId,
+                            $equipamentoData,
+                            $equipamentoSelecionado,
+                            $serialInternoSugerido,
+                            $dataPrometidaPostada,
+                            $compromissoAntes,
+                            $urgenteAntes,
+                            $urgentePostada,
+                            $statusNovo,
+                            $transacaoOk,
+                            $statusAnterior,
+                            $statusObservadoAntesPersistencia,
+                            [
+                                'revisao_exigida' => $revisaoExigida,
+                                'revisao_decisao' => $decisaoRevisao,
+                                'promessa_alterada_no_envio' => $promessaAlteradaNoEnvio,
+                                'regularizacao_legado' => $regularizacaoStatusLegado,
+                                'revisao_motivo' => (string) $this->input->post('revisao_compromisso_motivo'),
+                                'revisao_motivo_chave' => (string) $this->input->post('revisao_compromisso_motivo_chave'),
+                            ]
+                        );
                     }
+                } catch (Throwable $erro) {
+                    // Falha inesperada no meio da gravação: nada fica meio
+                    // aplicado e o operador recebe a causa, não uma tela em
+                    // branco. O rollback explícito não depende do fechamento
+                    // da conexão.
+                    $this->db->trans_rollback();
+                    $transacaoOk = false;
+                    log_message('error', 'Os::editar: transação revertida por falha — ' . $erro->getMessage());
+                    $this->data['custom_error'] = '<div class="form_error"><p>Não foi possível salvar a OS; nenhuma alteração foi gravada.</p></div>';
                 }
-            } else {
-                $this->db->trans_rollback();
+            }
+
+            if ($lockAgendaPreparado) {
+                $compromissoService->encerrarEdicaoOs();
             }
 
             if ($transacaoOk) {
+                // HOM-16-R1: não existe mais "tentativa pendente" escondida neste
+                // salvamento. A situação do contato viaja NA TRILHA da própria
+                // renegociação (tipo/canal/situação/justificativa), gravada pela
+                // transação acima; registrar contato sem mudar prazo continua sendo
+                // função própria da aba Compromissos (`os/registrarTentativaContato`,
+                // `os/registrarOcorrecao`), que é o caminho §6 do proprietário.
                 $this->load->model('mapos_model');
                 $this->load->model('usuarios_model');
 
@@ -648,6 +1083,29 @@ class Os extends MY_Controller
         $this->data['result'] = $os;
         $this->data['os'] = $os;
         $this->data['valores'] = osValoresDoFormulario($this->postDoFormulario(), $os);
+        // A data exibida no campo vem da MESMA fonte que a listagem usa
+        // (`compromisso_exibicao`), e não mais apenas da promessa ativa: numa OS
+        // encerrada o campo aparecia vazio enquanto a listagem mostrava a data.
+        // `promessa_encerrada` avisa a view de que NÃO é promessa ativa, para que
+        // ela não seja apresentada como se fosse — não se cria falsa promessa ativa
+        // só para preencher o formulário.
+        $this->data['valores']['dataPrometida'] = $this->postDoFormulario() !== null
+            ? (string) ($this->input->post('dataPrometida') ?? '')
+            : (string) (($this->data['compromisso_exibicao']['data_comprometida'] ?? '')
+                ?: ($this->data['compromisso_ativo']['data_comprometida'] ?? ''));
+        $this->data['valores']['urgente'] = $this->postDoFormulario() !== null
+            ? ((string) $this->input->post('urgente') === '1' ? '1' : '0')
+            : ((int) ($os->urgente ?? 0) === 1 ? '1' : '0');
+        // §9: `promessa_vigente` é a data que a OS JÁ tem. Ela permite que uma OS com
+        // compromisso vencido seja aberta e salva sem que o `min` do input invalide o
+        // campo (§9 proíbe impedir edição de OS vencida) — ao mesmo tempo em que
+        // escolher OUTRA data no passado continua recusado.
+        $this->data['hoje_operacional'] = $compromissoService->hoje();
+        $this->data['promessa_vigente'] = (string) (($this->data['compromisso_exibicao']['data_comprometida'] ?? '')
+            ?: ($this->data['compromisso_ativo']['data_comprometida'] ?? ''));
+        // HOM-16 §4: vocabulário do modal de renegociação. Vem do serviço, para que
+        // tela e servidor aceitem exatamente as mesmas opções (nunca duas listas).
+        $this->data['opcoes_negociacao'] = Os_compromisso_service::vocabularioNegociacao();
         $this->data['itensGarantia'] = $this->os_model->getItensGarantiaDaOs((int) $this->uri->segment(3));
         $this->data['itensGarantiaNormalizados'] = garantiaItensNormalizados($this->data['itensGarantia'], $os->dataEntrega ?? null);
         $this->data['erros'] = $this->form_validation->error_array();
@@ -663,6 +1121,253 @@ class Os extends MY_Controller
         $this->data['view'] = 'os/formulario';
 
         return $this->layout();
+    }
+
+    /**
+     * Reverte a transação da edição e devolve a mensagem da causa. Existe para que
+     * nenhum caminho de rejeição precise repetir `trans_rollback()` e, sobretudo,
+     * para que "não salvou" nunca dependa de uma variável que ficou de fora do ramo.
+     */
+    private function desfazerEdicaoOs(string $mensagem): void
+    {
+        $this->db->trans_rollback();
+        $this->data['custom_error'] = '<div class="form_error"><p>' . html_escape($mensagem) . '</p></div>';
+    }
+
+    /**
+     * Corpo da gravação da OS, executado DENTRO de uma transação já aberta e com a
+     * agenda já bloqueada. Devolve o resultado por referência em `$transacaoOk`,
+     * que só é verdadeiro depois de `trans_commit()` confirmado pelo driver —
+     * "sem commit" nunca é lido como "commit feito".
+     *
+     * `$statusAnterior` e `$statusObservadoAntesPersistencia` saem da linha sob
+     * `FOR UPDATE`: a notificação automática posterior ao commit só dispara quando
+     * o estado observado antes da transação é o mesmo que ela de fato alterou, ou
+     * seja, quando não houve escrita concorrente no meio.
+     *
+     * @param bool                          $transacaoOk        veredito do commit (por referência)
+     * @param object|null                   $equipamentoSelecionado
+     * @param array<string,mixed>           $data
+     * @param array<string,mixed>|null      $compromissoAntes
+     * @param string|null                   $statusAnterior
+     * @param string|null                   $statusObservadoAntesPersistencia
+     * @param array<string,mixed>           $revisaoEtapa       decisão da revisão consciente de etapa
+     */
+    private function persistirEdicaoOs(
+        Os_compromisso_service $compromissoService,
+        array $data,
+        bool $entregaSomenteStatus,
+        $clienteId,
+        array $equipamentoData,
+        $equipamentoSelecionado,
+        bool $serialInternoSugerido,
+        ?string $dataPrometidaPostada,
+        ?array $compromissoAntes,
+        bool $urgenteAntes,
+        bool $urgentePostada,
+        $statusNovo,
+        &$transacaoOk,
+        &$statusAnterior,
+        &$statusObservadoAntesPersistencia,
+        array $revisaoEtapa = []
+    ): void {
+        $idOsEditada = (int) $this->input->post('idOs');
+
+        // A OS é relida sob lock: entre a primeira leitura e aqui outra sessão
+        // pode ter mudado status ou promessa, e a notificação posterior precisa
+        // saber se o que ela anuncia foi realmente alterado por esta transação.
+        $osBloqueada = $this->db->query('SELECT * FROM os WHERE idOs = ? FOR UPDATE', [$idOsEditada])->row();
+        $osTransacaoValida = $osBloqueada !== null;
+        if ($osTransacaoValida) {
+            $statusAnterior = $osBloqueada->status;
+            $statusObservadoAntesPersistencia = (string) $osBloqueada->status;
+        }
+
+        $estoqueTransacaoOk = $osTransacaoValida;
+        if ($estoqueTransacaoOk && strtolower((string) $this->input->post('status')) == 'cancelado'
+            && strtolower((string) $osBloqueada->status) != 'cancelado') {
+            $estoqueTransacaoOk = $this->devolucaoEstoque($idOsEditada);
+        }
+        if ($estoqueTransacaoOk && strtolower((string) $osBloqueada->status) == 'cancelado'
+            && strtolower((string) $this->input->post('status')) != 'cancelado') {
+            $estoqueTransacaoOk = $this->debitarEstoque($idOsEditada);
+        }
+        if (! $estoqueTransacaoOk) {
+            $this->desfazerEdicaoOs($osTransacaoValida
+                ? 'Não há estoque suficiente para reabrir a OS. A transação foi revertida.'
+                : 'A OS não está mais disponível. A transação foi revertida.');
+
+            return;
+        }
+
+        if ($this->os_model->edit('os', $data, 'idOs', $idOsEditada) != true) {
+            // Insucesso de persistência não tem mensagem própria no fluxo legado;
+            // ele também não pode terminar em "erro" genérico sem rastro.
+            $this->desfazerEdicaoOs('Não foi possível gravar a OS. Nenhuma alteração foi mantida.');
+            log_message('error', 'Os::editar: edit() recusou a gravação da OS ' . $idOsEditada . '.');
+
+            return;
+        }
+
+        if (! $entregaSomenteStatus) {
+            $equipamentoResultado = $this->salvarOuVincularEquipamentoOs(
+                $idOsEditada,
+                $clienteId,
+                $equipamentoData,
+                $equipamentoSelecionado,
+                $this->data['equipamento'],
+                $serialInternoSugerido
+            );
+            if ($equipamentoResultado === false) {
+                $this->desfazerEdicaoOs('Não foi possível salvar os dados do equipamento. A OS não foi confirmada.');
+
+                return;
+            }
+        }
+
+        $usuarioEdicao = (int) $this->session->userdata('id_admin') ?: null;
+        $compromissoResultado = ['ok' => true, 'codigo' => 'preservado'];
+        $precisaCompromisso = $dataPrometidaPostada !== null
+            || (is_array($compromissoAntes) && $urgenteAntes !== $urgentePostada);
+        if ($precisaCompromisso) {
+            $compromissoResultado = $compromissoService->garantirCompromisso($idOsEditada, [
+                'data' => $dataPrometidaPostada ?? (is_array($compromissoAntes) ? (string) $compromissoAntes['data_comprometida'] : null),
+                'etapa' => (string) ($compromissoAntes['etapa'] ?? 'diagnostico'),
+                'urgente' => $urgentePostada,
+                'motivo' => (string) $this->input->post('motivo_renegociacao'),
+                'acordo_cliente' => $this->input->post('acordo_cliente'),
+                'canal' => $this->input->post('canal_negociacao'),
+                'situacao' => $this->input->post('situacao_negociacao'),
+                'proposta' => mb_strtolower(trim((string) $this->input->post('situacao_negociacao')), 'UTF-8') === Os_compromisso_service::SITUACAO_PENDENCIA
+                    && $this->input->post('acordo_cliente') !== '1' ? $dataPrometidaPostada : null,
+                'tipo' => $this->input->post('tipo_alteracao'),
+                'declaracao' => $this->input->post('justificativa_renegociacao'),
+                'usuarios_id' => $usuarioEdicao,
+            ]);
+        }
+        if (($compromissoResultado['ok'] ?? false) && trim((string) $statusAnterior) !== trim((string) $statusNovo)) {
+            $compromissoResultado = $compromissoService->aplicarTransicaoDeStatus($idOsEditada, (string) $statusAnterior, (string) $statusNovo, [
+                'usuarios_id' => $usuarioEdicao,
+                'data_entrega' => $data['dataEntrega'] ?? null,
+                'revisao_compromisso' => $revisaoEtapa['revisao_decisao'] ?? null,
+                'revisao_motivo' => $revisaoEtapa['revisao_motivo'] ?? null,
+                'revisao_motivo_chave' => $revisaoEtapa['revisao_motivo_chave'] ?? null,
+                'promessa_alterada_na_edicao' => (bool) ($revisaoEtapa['promessa_alterada_no_envio'] ?? false),
+                'regularizacao_legado' => (bool) ($revisaoEtapa['regularizacao_legado'] ?? false),
+            ]);
+        }
+        if (! ($compromissoResultado['ok'] ?? false)) {
+            $mensagem = (string) ($compromissoResultado['mensagem'] ?? 'A promessa de prazo não foi atualizada; a OS também foi revertida.');
+            $this->db->trans_rollback();
+            $this->data['custom_error'] = '<div class="form_error"><p>' . html_escape($mensagem) . '</p></div>';
+            $antesDoConflito = $this->data['conflito_disponibilidade'] ?? null;
+            $this->registrarConflitoDeAgenda($compromissoResultado, $dataPrometidaPostada);
+            // HOM-16-R1 (trava de reentrada da OS 1302): recusa que NÃO é conflito de
+            // agenda (tipo/acordo/situação inconsistentes, dados da trilha) não tinha
+            // caminho de volta nenhum — o re-render vinha com o modal FECHADO, a
+            // crítica na tela, e o clique seguinte reenviava o mesmo payload recusado
+            // pelo curto-circuito `trilhaPronta()` do módulo. Aqui a recusa devolve o
+            // modal de negociação aberto, com a mensagem dentro e a trilha preservada,
+            // para o operador corrigir (data, tipo, situação) sem redigitar nada.
+            $codigoRecusa = (string) ($compromissoResultado['codigo'] ?? '');
+            if ($codigoRecusa !== '' && ($this->data['conflito_disponibilidade'] ?? null) === $antesDoConflito) {
+                $this->data['renegociacao_incompleta'] = true;
+                $this->data['negociacao_erro'] = $mensagem;
+                $this->data['negociacao_data_recusada'] = $dataPrometidaPostada ?? '';
+                $this->data['data_prometida_atual'] = $compromissoAntes['data_comprometida'] ?? null;
+            }
+            // Revisão consciente de etapa recusada DENTRO da transação (corrida: o status
+            // mudou entre a validação e o lock): o rollback já devolveu tudo; o modal
+            // reabre em modo de revisão com o contexto real da OS, sem estado
+            // intermediário inconsistente entre interface e banco (§5/§8).
+            require_once APPPATH . 'libraries/Os_revisao_compromisso_status.php';
+            if ($codigoRecusa === Os_revisao_compromisso_status::CODIGO_REVISAO_OBRIGATORIA) {
+                $this->data['revisao_status_pendente'] = true;
+                $this->data['revisao_status_contexto'] = is_array($compromissoResultado['revisao'] ?? null)
+                    ? $compromissoResultado['revisao']
+                    : Os_revisao_compromisso_status::contexto(
+                        (string) $statusAnterior,
+                        (string) $statusNovo,
+                        $compromissoAntes,
+                        $compromissoService->hoje()
+                    );
+                $this->data['negociacao_erro'] = $mensagem;
+            }
+
+            return;
+        }
+
+        $this->os_model->registrarStatus(
+            $idOsEditada,
+            $statusAnterior,
+            (string) $statusNovo,
+            (int) $this->session->userdata('id_admin') ?: null
+        );
+
+        if ($this->db->trans_status() === false) {
+            $this->desfazerEdicaoOs('Ocorreu um erro transacional ao salvar a OS; nenhuma alteração foi mantida.');
+
+            return;
+        }
+        // O veredito é o SIM do driver, não a ausência de exceção: se o COMMIT
+        // falhar, a promessa e a OS continuam reversíveis e o operador vê a causa.
+        if (! $this->db->trans_commit()) {
+            $this->desfazerEdicaoOs('O banco não confirmou a gravação da OS; nenhuma alteração foi mantida.');
+            log_message('error', 'Os::editar: trans_commit() falhou para a OS ' . $idOsEditada . '.');
+
+            return;
+        }
+
+        $transacaoOk = true;
+    }
+
+    /**
+     * Reúne os fatos de encerramento operacional e devolve a interpretação
+     * canônica (§9). Não escreve nada e não fabrica data: quando a data exata do
+     * encerramento não é comprovada, ela permanece nula e a tela diz isso.
+     *
+     * @param array<string,mixed>|null $compromisso
+     * @param array<string,mixed>|null $finalizacaoTecnica
+     * @return array<string,mixed>
+     */
+    private function apurarEncerramentoOperacional(object $os, $compromisso, $finalizacaoTecnica): array
+    {
+        require_once APPPATH . 'libraries/Os_encerramento_operacional.php';
+
+        $status = (string) ($os->status ?? '');
+        $encerradoEmHistorico = null;
+        $motivoEncerramento = '';
+        $idOs = (int) ($os->idOs ?? 0);
+
+        if ($idOs > 0 && $this->db->table_exists('os_historico')) {
+            $linha = $this->db->select('data_hora')->from('os_historico')
+                ->where('os_id', $idOs)->where('status_novo', $status)
+                ->order_by('data_hora', 'desc')->order_by('idHistorico', 'desc')
+                ->limit(1)->get()->row();
+            if (is_object($linha)) {
+                $encerradoEmHistorico = (string) ($linha->data_hora ?? '');
+            }
+        }
+
+        if ($idOs > 0 && $this->db->table_exists('os_compromisso_historico')) {
+            require_once APPPATH . 'models/Os_compromisso_model.php';
+            $evento = $this->db->select('motivo')->from('os_compromisso_historico')
+                ->where('os_id', $idOs)->where_in('estado_novo', ['cumprido', 'cancelado'])
+                ->order_by('id', 'desc')->limit(1)->get()->row();
+            if (is_object($evento)) {
+                $motivoEncerramento = trim((string) ($evento->motivo ?? ''));
+            }
+        }
+
+        return Os_encerramento_operacional::interpretarEncerramento([
+            'status' => $status,
+            'finalizado_em' => is_array($finalizacaoTecnica) ? ($finalizacaoTecnica['finalizado_em'] ?? null) : null,
+            'tem_finalizacao_tecnica' => is_array($finalizacaoTecnica) && ! empty($finalizacaoTecnica['finalizado_em']),
+            'compromisso' => is_array($compromisso) ? $compromisso : null,
+            'encerrado_em_historico' => $encerradoEmHistorico,
+            'motivo_encerramento' => $motivoEncerramento,
+            'entrega_efetiva' => $os->dataEntrega ?? null,
+        ]);
     }
 
     public function visualizar()
@@ -711,6 +1416,9 @@ class Os extends MY_Controller
         $configuracao = $this->data['configuration'];
 
         $totais = $this->os_model->totais($os);
+        $this->os_model->enriquecerSituacoesIndependentes($os);
+        $faturamentoSituacao = osSituacaoFaturamento($os);
+        $entregaSituacao = osSituacaoEntrega($os);
         $editavel = $this->os_model->isEditable($idOs);
         $cobrancas = $this->os_model->getCobrancas($idOs);
         $produtos = $this->os_model->getProdutos($idOs);
@@ -718,9 +1426,21 @@ class Os extends MY_Controller
         $anexos = $this->os_model->getAnexos($idOs);
         $anotacoes = $this->os_model->getAnotacoes($idOs);
         $historico = $this->os_model->getHistorico($idOs);
+        $entregaHistorico = method_exists($this->os_model, 'historicoEntregaOs')
+            ? $this->os_model->historicoEntregaOs($idOs)
+            : [];
+        $ultimaEntregaRegistrada = $entregaHistorico[0] ?? null;
 
         $pixPayload = $this->os_model->getPixPayload($idOs, $configuracao['pix_key'] ?? null, $emitente);
         $telefone = osTelefoneWhatsApp($os->celular_cliente ?: $os->telefone_cliente);
+        // Lido uma única vez: alimenta os marcadores de template e a aba de
+        // compromissos. Duas chamadas criariam duas instâncias de serviço e a
+        // segunda poderia ver a agenda com cache diferente da primeira.
+        $compromissos = $this->compromissosDaOsParaTela($idOs);
+        $promessaTela = osPromessaParaExibicao(
+            $compromissos['vigente'] ?? null,
+            (array) ($compromissos['linhas'] ?? [])
+        );
         $troca = [
             '{CLIENTE_NOME}' => (string) $os->nomeCliente,
             '{NUMERO_OS}' => (string) $idOs,
@@ -732,7 +1452,12 @@ class Os extends MY_Controller
             '{OBS_OS}' => (string) $os->observacoes,
             '{DEFEITO_OS}' => (string) $os->defeito,
             '{LAUDO_OS}' => (string) $os->laudoTecnico,
-            '{DATA_FINAL}' => dataBr($os->dataFinal),
+            // '{DATA_FINAL}' é marcador de template legado (WhatsApp, impressão).
+            // Passa a ser DERIVADO da promessa canônica pela mesma função que a
+            // listagem usa: o contrato do marcador continua, mas deixa de existir uma
+            // segunda fonte de prazo. Com espelho, o valor é igual ao da coluna; para
+            // OS sem compromisso, o fallback legado preserva o comportamento antigo.
+            '{DATA_FINAL}' => osRotuloPromessa($promessaTela, $os),
             '{DATA_INICIAL}' => dataBr($os->dataInicial),
             '{DATA_GARANTIA}' => (string) $os->garantia . ' dias',
         ];
@@ -746,6 +1471,16 @@ class Os extends MY_Controller
             'anexos' => $anexos,
             'anotacoes' => $anotacoes,
             'historico' => $historico,
+            'entrega_historico' => $entregaHistorico,
+            'ultima_entrega_registrada' => $ultimaEntregaRegistrada,
+            'compromissos' => $compromissos,
+            // HOM-20/21: o diálogo de atualização da negociação vive na aba
+            // Compromissos da TELA DE VISUALIZAÇÃO (não só no formulário de edição),
+            // então o vocabulário precisa sair daqui. Mesma função do serviço, mesmo
+            // conjunto de opções — nunca uma segunda lista.
+            'opcoes_negociacao' => Os_compromisso_service::vocabularioNegociacao(),
+            'promessa_exibicao' => $promessaTela,
+            'promessa_exibicao_rotulo' => osRotuloPromessa($promessaTela, $os),
             'equipamento' => $this->equipamentos_model->getByOs($idOs),
             'equipamentosDaOs' => $this->equipamentos_model->listarPorOs($idOs),
             'historico_disponivel' => $this->os_model->historicoDisponivel(),
@@ -761,12 +1496,22 @@ class Os extends MY_Controller
                 'telefone' => $telefone,
                 'texto' => osTextoWhatsApp($configuracao['notifica_whats'] ?? '', $troca),
             ],
-            'garantia_ate' => ($os->garantia_modelo ?? null) === 'por_item' ? null : osVencimentoGarantia($os->dataFinal, $os->garantia, $os->status, $os->dataEntrega ?? null),
+            'garantia_ate' => ($os->garantia_modelo ?? null) === 'por_item' ? null : osVencimentoGarantia($os->dataFinal, $os->garantia, $os->status, $os->dataEntrega ?? null, $os->status_legado_original ?? null),
             'itensGarantia' => $this->os_model->getItensGarantiaDaOs((int) ($os->idOs ?? 0)),
+            'faturamento_situacao' => $faturamentoSituacao,
+            'entrega_situacao' => $entregaSituacao,
+            'revisao_status' => [
+                'pendente' => (int) ($os->revisao_status_pendente ?? 0) === 1,
+                'motivo' => (string) ($os->revisao_status_motivo ?? ''),
+                'status_legado_original' => (string) ($os->status_legado_original ?? ''),
+                'revisao_faturamento_pendente' => (int) ($os->revisao_faturamento_pendente ?? 0) === 1,
+            ],
             'pode' => [
                 'editar' => $editavel,
                 'garantia_item' => $this->permite('eOs') && $editavel && $os->status !== 'Cancelado' && ($os->garantia_modelo ?? null) === 'por_item',
-                'faturar' => $editavel && (int) $os->faturado === 0 && $os->status !== 'Cancelado',
+                'faturar' => $this->permite('eOs') && ! $faturamentoSituacao['faturado'] && $os->status !== 'Cancelado',
+                'entregar' => $this->permite('eOs') && ! $entregaSituacao['entregue'],
+                'corrigir_entrega_legada' => $this->permite('eOs') && $entregaSituacao['entregue'] && $entregaSituacao['legado_sem_data'],
                 'excluir' => $editavel && $this->permite('dOs'),
                 'cobrar' => $this->permite('aCobranca') && ! $cobrancas && $totais['total'] > 0,
                 'ver_cobranca' => $this->permite('vCobranca'),
@@ -791,7 +1536,7 @@ class Os extends MY_Controller
         $aba = is_string($aba) && $aba !== '' ? $aba : 'resumo';
         $dados = array_merge($this->data, $this->dadosDaTela($os, $aba));
         $trechos = [];
-        foreach (['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix'] as $parte) {
+        foreach (['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix', 'compromissos', 'entrega'] as $parte) {
             try {
                 $trechos[$parte] = $this->load->view('os/partes/' . $parte, $dados, true);
             } catch (\Throwable $e) {
@@ -2068,13 +2813,21 @@ class Os extends MY_Controller
                 ], 404);
             }
 
-            if ((int) $osBloqueada->faturado === 1 || ! empty($osBloqueada->lancamento) || $osBloqueada->status === 'Faturado') {
+            if ($this->os_model->faturamentoRealDaOs($osBloqueada)['faturado_real']) {
                 $this->db->trans_rollback();
                 return $responder([
                     'result' => false,
                     'message' => 'Esta OS já está faturada.',
                     'erros' => ['_geral' => 'Esta OS já está faturada.'],
                 ], 409);
+            }
+            if ((string) $osBloqueada->status === 'Cancelado') {
+                $this->db->trans_rollback();
+                return $responder([
+                    'result' => false,
+                    'message' => 'Não é possível faturar uma OS cancelada.',
+                    'erros' => ['_geral' => 'Não é possível faturar uma OS cancelada.'],
+                ], 422);
             }
 
             $os = $this->os_model->getById($osId);
@@ -2111,29 +2864,34 @@ class Os extends MY_Controller
                 throw new RuntimeException('O lançamento da OS não recebeu identificador.');
             }
 
+            // OPS-03: faturamento registra a operação financeira real e PRESERVA o status
+            // operacional anterior, sem alterar dataEntrega, sem concluir compromisso técnico
+            // e sem escrever transição de status fictícia em os_historico.
             $atualizacao = [
                 'faturado' => 1,
                 'lancamento' => $idLancamento,
-                'valorTotal' => $totais['bruto'],
-                'desconto' => $totais['desconto'],
-                'valor_desconto' => $totais['total'],
-                'status' => 'Faturado',
+                'valorTotal' => max(0.0, (float) $totais['bruto']),
+                'desconto' => max(0.0, (float) $totais['desconto']),
+                'valor_desconto' => max(0.0, (float) $totais['total']),
             ];
+            if ($this->db->field_exists('revisao_faturamento_pendente', 'os')) {
+                $atualizacao['revisao_faturamento_pendente'] = 0;
+            }
             if (! $this->db->where('idOs', $osId)->update('os', $atualizacao)) {
                 throw new RuntimeException('Falha ao atualizar a OS após inserir o lançamento.');
             }
 
-            $this->os_model->registrarStatus(
-                (int) $osId,
-                (string) ($osBloqueada->status ?? ''),
-                'Faturado',
-                (int) $this->session->userdata('id_admin')
-            );
             if (! $this->db->trans_status()) {
-                throw new RuntimeException('Falha ao registrar a transição de status da OS.');
+                throw new RuntimeException('Falha ao confirmar o faturamento da OS.');
             }
 
             $this->db->trans_commit();
+            if (Email_queue_policy::automaticEventAllowed($this->data['configuration'], 'faturamento')) {
+                $osFatAtualizada = $this->os_model->getById((int) $osId);
+                if ($osFatAtualizada) {
+                    $this->dispararNotificacaoEventoOs($osFatAtualizada, 'faturamento');
+                }
+            }
             $this->session->set_flashdata('success', 'OS faturada com sucesso!');
 
             return $responder([
@@ -2150,6 +2908,575 @@ class Os extends MY_Controller
                 'message' => 'Não foi possível concluir o faturamento. Nenhuma alteração foi mantida.',
                 'erros' => ['_geral' => 'Não foi possível concluir o faturamento. Nenhuma alteração foi mantida.'],
             ], 500);
+        }
+    }
+
+    /**
+     * Registra explicitamente a entrega física real do equipamento da OS (OPS-04).
+     * Operação autorizada (eOs), transacional (FOR UPDATE), protegida por CSRF,
+     * idempotente e independente do status operacional e do faturamento.
+     */
+    public function confirmarEntrega()
+    {
+        $this->executarEntregaOs(false);
+    }
+
+    /**
+     * Regulariza a data efetiva de uma OS com indicação legada de entrega sem data comprovada.
+     * Nunca sobrescreve data efetiva já registrada nem altera o status operacional.
+     */
+    public function corrigirEntregaLegada()
+    {
+        $this->executarEntregaOs(true);
+    }
+
+    private function executarEntregaOs(bool $correcaoLegado): void
+    {
+        $responder = function (array $corpo, int $status = 200) {
+            return $this->output
+                ->set_content_type('application/json')
+                ->set_status_header($status)
+                ->set_output(json_encode($corpo, JSON_UNESCAPED_UNICODE));
+        };
+
+        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eOs')) {
+            $responder([
+                'result' => false,
+                'message' => 'Você não tem permissão para registrar a entrega desta OS.',
+                'erros' => ['_geral' => 'Você não tem permissão para registrar a entrega desta OS.'],
+            ], 403);
+            return;
+        }
+
+        $post = (array) $this->input->post();
+        $osId = filter_var($post['idOs'] ?? ($post['os_id'] ?? null), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($osId === false) {
+            $responder([
+                'result' => false,
+                'message' => 'Informe uma OS válida.',
+                'erros' => ['idOs' => 'Informe uma OS válida.'],
+            ], 422);
+            return;
+        }
+
+        $observacao = is_scalar($post['entrega_observacao'] ?? null) ? trim((string) $post['entrega_observacao']) : null;
+        if ($observacao === '') {
+            $observacao = null;
+        }
+
+        $operadorId = (int) $this->session->userdata('id_admin') ?: null;
+        $resultado = $this->os_model->registrarEntregaFisica((int) $osId, $operadorId, $observacao, $correcaoLegado);
+        if (! ($resultado['ok'] ?? false)) {
+            $responder([
+                'result' => false,
+                'message' => (string) ($resultado['message'] ?? 'Não foi possível registrar a entrega.'),
+                'erros' => ['_geral' => (string) ($resultado['message'] ?? 'Não foi possível registrar a entrega.')],
+            ], (int) ($resultado['status'] ?? 500));
+            return;
+        }
+
+        $jaEntregue = (bool) ($resultado['ja_entregue'] ?? false);
+        if (! $jaEntregue) {
+            $prefixoLog = $correcaoLegado ? 'ENTREGA_LEGADA_DATA' : 'ENTREGA';
+            log_info($prefixoLog . ': OS #' . (int) $osId . ' entregue fisicamente em ' . (string) $resultado['dataEntrega'] . ' pelo usuário #' . (int) ($operadorId ?? 0));
+
+            // Seção 14: notificação somente após entrega efetivamente concluída e se configurada pelo admin (fail-closed).
+            if (Email_queue_policy::automaticEventAllowed($this->data['configuration'], 'entrega')) {
+                $osAtualizada = $this->os_model->getById((int) $osId);
+                if ($osAtualizada) {
+                    $this->dispararNotificacaoEventoOs($osAtualizada, 'entrega');
+                }
+            }
+        }
+
+        $aba = is_scalar($post['aba'] ?? null) ? (string) $post['aba'] : 'resumo';
+        $responder([
+            'result' => true,
+            'ja_entregue' => $jaEntregue,
+            'message' => (string) $resultado['message'],
+            'entrega' => $resultado,
+            'recarregar' => true,
+            'html' => $this->trechosDaOs((int) $osId, $aba),
+        ], 200);
+    }
+
+    /** Dispara notificação parametrizada de evento efetivo (faturamento/entrega) respeitando o fence. */
+    private function dispararNotificacaoEventoOs(object $os, string $evento): void
+    {
+        $this->load->model('usuarios_model');
+        $tecnico = ! empty($os->usuarios_id) ? $this->usuarios_model->getById($os->usuarios_id) : null;
+        $emitente = $this->mapos_model->getEmitente();
+        $destinatarios = Email_queue_policy::recipients(
+            $this->data['configuration'],
+            $os->email ?? null,
+            $tecnico->email ?? null,
+            $emitente->email ?? null
+        );
+        if ($destinatarios !== []) {
+            $assunto = $evento === 'entrega'
+                ? 'Entrega da Ordem de Serviço #' . (int) $os->idOs
+                : 'Faturamento da Ordem de Serviço #' . (int) $os->idOs;
+            $this->enviarOsPorEmail((int) $os->idOs, $destinatarios, $assunto);
+        }
+    }
+
+    /**
+     * Payload das ações de compromisso. A validação vive em
+     * `osEntradaDeCompromissoDoPost()` (helper puro) para que web, API e testes
+     * confiram exatamente as mesmas regras; aqui só entra o autor da sessão, que o
+     * helper não pode conhecer.
+     *
+     * @return array{entrada:array<string,mixed>, os_id:?int, erros:array<string,string>}
+     */
+    private function entradaDeCompromisso(array $post, bool|string $exigeAcordo): array
+    {
+        // A classe precisa estar carregada antes de ler a constante: bibliotecas do
+        // CodeIgniter não têm autoload de classe e `Os_compromisso_service::ETAPAS`
+        // aqui sem require fataliza em 500 (reproduzido no smoke autenticado).
+        require_once APPPATH . 'libraries/Os_compromisso_service.php';
+        $resultado = osEntradaDeCompromissoDoPost(
+            $post,
+            $exigeAcordo,
+            Os_compromisso_service::ETAPAS,
+            Os_compromisso_service::SITUACOES
+        );
+        $resultado['entrada']['usuarios_id'] = (int) $this->session->userdata('id_admin') ?: null;
+
+        return $resultado;
+    }
+
+    /**
+     * POST os/renegociarPrazo — substitui a promessa vigente por outra.
+     *
+     * HOM-16-R1: o aceite do cliente deixou de ser condição para MOVER o prazo
+     * operacional. O que continua obrigatório é a fidelidade: a situação real do
+     * contato (concordou, aguardando, não localizado, não concordou, ainda não
+     * contatado) e o motivo. `acordo_cliente` marca o ciclo como acordado quando o
+     * operador afirma isso de fato; vazio significa "mudei a data sem aceite", e é
+     * assim que o Radar continua lendo (sem crédito fictício). A data antiga fica
+     * preservada no histórico como linha `renegociado`; se a nova reserva falhar,
+     * nada é gravado.
+     */
+    public function renegociarPrazo()
+    {
+        if (! $this->permite('eOs') || ! $this->permite('vOs')) {
+            return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para renegociar prazos.', 'erros' => ['_geral' => 'Sem permissão.']]);
+        }
+        $pedido = $this->entradaDeCompromisso((array) $this->input->post(), 'situacao');
+        $entrada = $pedido['entrada'];
+        $osId = $pedido['os_id'];
+        $erros = $pedido['erros'];
+        if ($erros !== [] || $osId === null) {
+            return $this->responderOsJson(422, ['result' => false, 'message' => 'Revise os campos da renegociação.', 'erros' => $erros]);
+        }
+        $this->load->library('Os_compromisso_service');
+        $servico = new Os_compromisso_service(['db' => $this->db]);
+        $resultado = $servico->negociar($osId, $entrada);
+        if (! ($resultado['ok'] ?? false)) {
+            $codigoConflito = (string) ($resultado['codigo'] ?? '');
+            $ehConflito = in_array($codigoConflito, ['conflito_agenda', 'sem_capacidade', 'dia_feriado', 'dia_fechado', 'dia_folga', 'dia_nao_util', 'data_passada', 'urgencia_necessaria', 'capacidade_invalida'], true);
+
+            return $this->responderOsJson($ehConflito ? 409 : 422, [
+                'result' => false,
+                'message' => (string) ($resultado['mensagem'] ?? 'Não foi possível renegociar o prazo.'),
+                'erros' => ['_geral' => (string) ($resultado['mensagem'] ?? 'Renegociação recusada.')],
+                'codigo' => $codigoConflito ?: null,
+                'sugestao' => $resultado['sugestao'] ?? null,
+                // Contrato de conflito estruturado: a UI abre o modal com o mês,
+                // a data indisponível e a sugestão, sem perder o que foi digitado.
+                'conflito' => $ehConflito ? [
+                    'data' => (string) ($resultado['disponibilidade']['data'] ?? ($entrada['data'] ?? '')),
+                    'motivo' => $this->motivoDoConflito($codigoConflito, is_array($resultado['situacao'] ?? null) ? $resultado['situacao'] : null),
+                    'feriado' => $resultado['situacao']['nome'] ?? null,
+                    'url_calendario' => site_url('mapos/calendarioDisponibilidade'),
+                    'os_id' => $osId,
+                ] : null,
+            ]);
+        }
+        log_info('Renegociou prazo da OS ' . $osId . '.');
+
+        return $this->responderOsJson(200, [
+            'result' => true,
+            'message' => (string) ($resultado['mensagem'] ?? 'Novo prazo registrado com o acordo do cliente.'),
+            'html' => $this->trechosDaOs($osId, 'historico'),
+            'tempestiva' => (bool) ($resultado['renegociacao_tempestiva'] ?? false),
+            'compromisso' => $resultado['compromisso'] ?? null,
+        ]);
+    }
+
+    /**
+     * POST os/corrigirCompromisso — correção ADMINISTRATIVA de uma promessa
+     * registrada errada (uma quarta categoria, distinta de renegociação, de novo
+     * compromisso por etapa técnica e de regularização de legado). Exige
+     * justificativa e autor; NÃO declara concordância do cliente e NÃO apaga a
+     * linha anterior. Por isso não conta como renegociação tempestiva na
+     * qualidade: corrigir o próprio erro não pode melhorar o indicador (§4).
+     */
+    public function corrigirCompromisso()
+    {
+        if (! $this->permite('eOs') || ! $this->permite('vOs')) {
+            return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para corrigir compromissos.', 'erros' => ['_geral' => 'Sem permissão.']]);
+        }
+        $post = (array) $this->input->post();
+        $pedido = $this->entradaDeCompromisso($post, false);
+        $osId = $pedido['os_id'];
+        if ($osId === null) {
+            return $this->responderOsJson(422, ['result' => false, 'message' => 'Informe uma OS válida.', 'erros' => ['os_id' => 'Informe uma OS válida.']]);
+        }
+        $motivo = trim((string) ($post['motivo'] ?? ''));
+        if ($motivo === '' || trim((string) ($post['data'] ?? '')) === '') {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => 'Correção administrativa exige a nova data e a justificativa do erro.',
+                'erros' => ['motivo' => 'Descreva o erro que está sendo corrigido.', 'data' => 'Informe a data correta.'],
+            ]);
+        }
+        $this->load->library('Os_compromisso_service');
+        $servico = new Os_compromisso_service(['db' => $this->db]);
+        // O autor é sempre o da sessão: o POST não pode escolher quem corrigiu.
+        $resultado = $servico->corrigirCompromisso($osId, [
+            'data' => $post['data'],
+            'motivo' => $motivo,
+            'etapa' => $pedido['entrada']['etapa'] ?? null,
+            'usuarios_id' => (int) $this->session->userdata('id_admin') ?: null,
+        ]);
+        if (! ($resultado['ok'] ?? false)) {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => (string) ($resultado['mensagem'] ?? 'Nada foi corrigido.'),
+                'erros' => ['_geral' => (string) ($resultado['mensagem'] ?? 'Correção recusada.')],
+                'codigo' => $resultado['codigo'] ?? null,
+            ]);
+        }
+        log_info('Corrigiu administrativamente o compromisso da OS ' . $osId . '.');
+
+        return $this->responderOsJson(200, [
+            'result' => true,
+            'message' => (string) ($resultado['mensagem'] ?? 'Correção administrativa registrada com justificativa.'),
+            'html' => $this->trechosDaOs($osId, 'historico'),
+            'compromisso' => $resultado['compromisso'] ?? null,
+            'renegociacao_tempestiva' => false,
+        ]);
+    }
+
+    /**
+     * POST os/confirmarNegociacao — HOM-16-R1 §6: registrar a resposta do cliente
+     * DEPOIS de a data operacional já ter sido movida, sem exigir nenhuma nova
+     * alteração de prazo. A confirmação (ou a recusa) entra no histórico com a data e
+     * a hora REAIS do registro — nunca retroativas — e só escreve `acordo_cliente`
+     * quando o operador afirma que o cliente concordou.
+     */
+    public function confirmarNegociacao()
+    {
+        if (! $this->permite('eOs') || ! $this->permite('vOs')) {
+            return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para registrar a resposta do cliente.', 'erros' => ['_geral' => 'Sem permissão.']]);
+        }
+        $post = (array) $this->input->post();
+        $pedido = $this->entradaDeCompromisso($post, false);
+        $osId = $pedido['os_id'];
+        if ($osId === null) {
+            return $this->responderOsJson(422, ['result' => false, 'message' => 'Informe uma OS válida.', 'erros' => ['os_id' => 'Informe uma OS válida.']]);
+        }
+        $texto = trim((string) ($post['observacoes'] ?? ''));
+        if ($texto === '') {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => 'Descreva o que o cliente respondeu.',
+                'erros' => ['observacoes' => 'Descreva a resposta do cliente.'],
+            ]);
+        }
+        $this->load->library('Os_compromisso_service');
+        $servico = new Os_compromisso_service(['db' => $this->db]);
+        $resultado = $servico->confirmarNegociacao($osId, [
+            'acordo_cliente' => $post['acordo_cliente'] ?? null,
+            'proposta' => $post['proposta'] ?? null,
+            'situacao' => $post['situacao'] ?? null,
+            'canal' => $post['canal'] ?? null,
+            'declaracao' => $texto,
+            'usuarios_id' => (int) $this->session->userdata('id_admin') ?: null,
+        ]);
+        if (! ($resultado['ok'] ?? false)) {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => (string) ($resultado['mensagem'] ?? 'Não foi possível registrar a resposta.'),
+                'erros' => ['_geral' => (string) ($resultado['mensagem'] ?? 'Registro recusado.')],
+                'codigo' => $resultado['codigo'] ?? null,
+            ]);
+        }
+        log_info('Registrou a resposta do cliente na OS ' . $osId . ' sem alterar prazo.');
+
+        return $this->responderOsJson(200, [
+            'result' => true,
+            'message' => (string) ($resultado['mensagem'] ?? 'Resposta do cliente registrada.'),
+            'html' => $this->trechosDaOs($osId, 'historico'),
+            'compromisso' => $resultado['compromisso'] ?? null,
+        ]);
+    }
+
+    /**
+     * POST os/registrarTentativaContato — grava apenas no histórico: a promessa e a
+     * data originais continuam valendo e o atraso segue refletido na qualidade
+     * (T34). Não é renegociação e não melhora indicador nenhum.
+     */
+    public function registrarTentativaContato()
+    {
+        if (! $this->permite('eOs') || ! $this->permite('vOs')) {
+            return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para registrar tentativas.', 'erros' => ['_geral' => 'Sem permissão.']]);
+        }
+        $post = (array) $this->input->post();
+        $osId = filter_var($post['os_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($osId === false) {
+            return $this->responderOsJson(422, ['result' => false, 'message' => 'Informe uma OS válida.', 'erros' => ['os_id' => 'Informe uma OS válida.']]);
+        }
+        $this->load->library('Os_compromisso_service');
+        $servico = new Os_compromisso_service(['db' => $this->db]);
+        $resultado = $servico->registrarTentativaContato($osId, [
+            'observacao' => trim((string) ($post['observacoes'] ?? '')) ?: 'Cliente não localizado.',
+            'usuarios_id' => (int) $this->session->userdata('id_admin') ?: null,
+        ]);
+        if (! ($resultado['ok'] ?? false)) {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => (string) ($resultado['mensagem'] ?? 'Não foi possível registrar a tentativa.'),
+                'erros' => ['_geral' => (string) ($resultado['mensagem'] ?? 'Registro recusado.')],
+            ]);
+        }
+
+        return $this->responderOsJson(200, [
+            'result' => true,
+            'message' => (string) ($resultado['mensagem'] ?? 'Tentativa registrada; o compromisso original permanece.'),
+            'html' => $this->trechosDaOs($osId, 'historico'),
+        ]);
+    }
+
+    /**
+     * POST os/registrarOcorrecao — HOM-16 §6: ocorrência do atendimento no histórico,
+     * SEM alterar a promessa. Reaproveita a trilha de histórico do compromisso, então
+     * não há tabela paralela nem segunda regra de auditoria. Exige texto e autor da
+     * sessão; não toca data, vaga, estoque, financeiro nem notificação.
+     */
+    public function registrarOcorrecao()
+    {
+        if (! $this->permite('eOs') || ! $this->permite('vOs')) {
+            return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para registrar ocorrências.', 'erros' => ['_geral' => 'Sem permissão.']]);
+        }
+        $post = (array) $this->input->post();
+        $osId = filter_var($post['os_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($osId === false) {
+            return $this->responderOsJson(422, ['result' => false, 'message' => 'Informe uma OS válida.', 'erros' => ['os_id' => 'Informe uma OS válida.']]);
+        }
+        if (trim((string) ($post['observacoes'] ?? '')) === '') {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => 'Descreva a ocorrência antes de registrar.',
+                'erros' => ['observacoes' => 'A ocorrência precisa de uma descrição.'],
+            ]);
+        }
+        $this->load->library('Os_compromisso_service');
+        $servico = new Os_compromisso_service(['db' => $this->db]);
+        $resultado = $servico->registrarOcorrecao($osId, [
+            'observacao' => trim((string) $post['observacoes']),
+            'canal' => $post['canal'] ?? null,
+            'usuarios_id' => (int) $this->session->userdata('id_admin') ?: null,
+        ]);
+        if (! ($resultado['ok'] ?? false)) {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => (string) ($resultado['mensagem'] ?? 'Não foi possível registrar a ocorrência.'),
+                'erros' => ['_geral' => (string) ($resultado['mensagem'] ?? 'Registro recusado.')],
+            ]);
+        }
+
+        return $this->responderOsJson(200, [
+            'result' => true,
+            'message' => (string) ($resultado['mensagem'] ?? 'Ocorrência registrada no histórico.'),
+            'html' => $this->trechosDaOs($osId, 'compromissos'),
+        ]);
+    }
+
+    /**
+     * GET os/negociacao/{id} — HOM-21: consultar UMA negociação salva da OS.
+     *
+     * Somente leitura por construção: não abre transação, não carimba instante, não
+     * reserva nem libera dia, não altera `os_compromissos` nem `os_compromisso_historico`.
+     * A T20 exige que nada disso aconteça, e o teste de posse é anterior a qualquer
+     * leitura — uma negociação de outra OS é recusada com 404, sem dizer que existe.
+     */
+    public function negociacao()
+    {
+        $idNegociacao = (int) $this->uri->segment(3);
+        if ($idNegociacao < 1) {
+            return $this->responderOsJson(422, ['result' => false, 'message' => 'Informe uma negociação válida.', 'erros' => ['_geral' => 'Informe uma negociação válida.']]);
+        }
+        if (! $this->permite('vOs')) {
+            return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para visualizar as negociações da OS.', 'erros' => ['_geral' => 'Sem permissão.']]);
+        }
+
+        $this->load->library('Os_compromisso_service');
+        $servico = new Os_compromisso_service(['db' => $this->db]);
+        $negociacao = $servico->negociacao($idNegociacao);
+        if ($negociacao === null) {
+            return $this->responderOsJson(404, ['result' => false, 'message' => 'Negociação não encontrada.', 'erros' => ['_geral' => 'Negociação não encontrada.']]);
+        }
+
+        $idOs = (int) $negociacao['os_id'];
+        $os = $this->os_model->getById($idOs);
+        if (! $os || (int) $os->idOs !== $idOs) {
+            // Mesma resposta do id inexistente: a tela não tem como distinguir, e um
+            // atacante também não aprende se a negociação existe noutra OS.
+            return $this->responderOsJson(404, ['result' => false, 'message' => 'Negociação não encontrada.', 'erros' => ['_geral' => 'Negociação não encontrada.']]);
+        }
+
+        $publica = [
+            'id' => (int) $negociacao['id'],
+            'os_id' => (int) $negociacao['os_id'],
+            'etapa' => $negociacao['etapa'] ?? '',
+            'estado' => $negociacao['estado'] ?? '',
+            'urgencia' => $negociacao['urgencia'] ?? '',
+            'promessa_anterior' => $negociacao['promessa_anterior'] ?? null,
+            'promessa_atual' => $negociacao['promessa_atual'] ?? null,
+            'tipo_alteracao' => $negociacao['tipo_alteracao'] ?? null,
+            'motivo' => $negociacao['motivo'] ?? null,
+            'justificativa' => $negociacao['justificativa'] ?? null,
+            'canal' => $negociacao['canal'] ?? null,
+            'canal_atual' => $negociacao['canal_atual'] ?? ($negociacao['canal'] ?? null),
+            'situacao_original' => $negociacao['situacao_original'] ?? null,
+            'situacao_atual' => $negociacao['situacao_atual'] ?? null,
+            'acordo_cliente' => $negociacao['acordo_cliente'] ?? null,
+            'criado_em' => $negociacao['criado_em'] ?? '',
+            'autor' => $negociacao['autor'] ?? null,
+            'vigente' => (bool) ($negociacao['vigente'] ?? false),
+            'substituida_por' => $negociacao['substituida_por'] ?? null,
+            'atualizacoes' => (array) ($negociacao['atualizacoes'] ?? []),
+        ];
+
+        return $this->responderOsJson(200, [
+            'result' => true,
+            'os_id' => $idOs,
+            'negociacao' => $publica,
+        ]);
+    }
+
+    /**
+     * POST os/atualizarNegociacao — HOM-22: registrar a resposta do cliente, uma nova
+     * tentativa, outro canal, um complemento ou a correção de um dado DEPOIS do
+     * salvamento, sem exigir nova data e sem mexer na agenda.
+     *
+     * A gravação é sempre um evento NOVO na trilha da negociação indicada por
+     * `compromisso_id` (nunca um UPDATE), com autor da sessão e hora reais. Isso é o
+     * que preserva o registro original e a auditoria: os valores anteriores continuam
+     * recuperáveis, e uma correção legítima aparece como correção — não como se o
+     * cliente tivesse concordado na data da primeira alteração.
+     */
+    public function atualizarNegociacao()
+    {
+        if (! $this->permite('eOs') || ! $this->permite('vOs')) {
+            return $this->responderOsJson(403, ['result' => false, 'message' => 'Você não tem permissão para atualizar negociações.', 'erros' => ['_geral' => 'Sem permissão.']]);
+        }
+        $post = (array) $this->input->post();
+        $idNegociacao = filter_var($post['compromisso_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($idNegociacao === false) {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => 'Selecione a negociação que deseja atualizar.',
+                'erros' => ['compromisso_id' => 'Selecione a negociação correspondente.'],
+            ]);
+        }
+        if (trim((string) ($post['declaracao'] ?? '')) === '') {
+            return $this->responderOsJson(422, [
+                'result' => false,
+                'message' => 'Descreva o que está sendo registrado ou corrigido.',
+                'erros' => ['declaracao' => 'Descreva o que está sendo registrado ou corrigido.'],
+            ]);
+        }
+
+        $this->load->library('Os_compromisso_service');
+        $servico = new Os_compromisso_service(['db' => $this->db]);
+
+        // Posse: o `os_id` vindo do formulário é uma AFIRMAÇÃO do cliente. Se a
+        // negociação pertence a outra OS, o serviço recusa; se a OS afirmada não é
+        // legível para este usuário, nem a consultamos.
+        $osAfirmada = filter_var($post['os_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $negociacao = $servico->negociacao($idNegociacao);
+        if ($negociacao === null) {
+            return $this->responderOsJson(404, ['result' => false, 'message' => 'Negociação não encontrada.', 'erros' => ['_geral' => 'Negociação não encontrada.']]);
+        }
+        $idOs = (int) $negociacao['os_id'];
+        if ($osAfirmada !== false && $osAfirmada !== $idOs) {
+            return $this->responderOsJson(404, ['result' => false, 'message' => 'Negociação não encontrada.', 'erros' => ['_geral' => 'Negociação não encontrada.']]);
+        }
+        $os = $this->os_model->getById($idOs);
+        if (! $os || (int) $os->idOs !== $idOs) {
+            return $this->responderOsJson(404, ['result' => false, 'message' => 'Negociação não encontrada.', 'erros' => ['_geral' => 'Negociação não encontrada.']]);
+        }
+
+        $resultado = $servico->atualizarNegociacao($idNegociacao, [
+            'os_id' => $idOs,
+            'situacao' => $post['situacao'] ?? null,
+            'canal' => $post['canal'] ?? null,
+            'motivo' => $post['motivo'] ?? null,
+            'declaracao' => $post['declaracao'] ?? null,
+            'corrigir' => ! empty($post['corrigir']),
+            // O autor é sempre o da sessão: o POST não pode escolher quem registrou.
+            'usuarios_id' => (int) $this->session->userdata('id_admin') ?: null,
+        ]);
+        if (! ($resultado['ok'] ?? false)) {
+            $codigo = (string) ($resultado['codigo'] ?? '');
+            $status = $codigo === 'negociacao_inexistente' ? 404 : 422;
+
+            return $this->responderOsJson($status, [
+                'result' => false,
+                'message' => (string) ($resultado['mensagem'] ?? 'Não foi possível atualizar a negociação.'),
+                'erros' => ['_geral' => (string) ($resultado['mensagem'] ?? 'Registro recusado.')],
+                'codigo' => $codigo !== '' ? $codigo : null,
+            ]);
+        }
+        log_info('Atualizou a negociação ' . $idNegociacao . ' da OS ' . $idOs . ' sem alterar prazo.');
+
+        return $this->responderOsJson(200, [
+            'result' => true,
+            'message' => (string) ($resultado['mensagem'] ?? 'Negociação atualizada.'),
+            'codigo' => $resultado['codigo'] ?? 'negociacao_atualizada',
+            'html' => $this->trechosDaOs($idOs, 'compromissos'),
+            'negociacao' => $resultado['negociacao'] ?? null,
+        ]);
+    }
+
+    /**
+     * Compromissos da OS para a tela (histórico + vigentes + retirada). Degrada
+     * para vazio quando o schema ainda não existe, para a tela da OS continuar
+     * funcionando antes da migration.
+     *
+     * @return array<string,mixed>
+     */
+    private function compromissosDaOsParaTela(int $idOs): array
+    {
+        try {
+            $this->load->library('Os_compromisso_service');
+            $servico = new Os_compromisso_service(['db' => $this->db]);
+            $vigente = $servico->compromissoAtivo($idOs);
+
+            $finalizacoes = method_exists($servico, 'finalizacoesDaOs') ? $servico->finalizacoesDaOs($idOs) : [];
+
+            return [
+                'disponivel' => true,
+                'linhas' => $servico->compromissosDaOs($idOs),
+                'transicoes' => $servico->historico($idOs),
+                // HOM-16 §6: linha do tempo única, montada pelo serviço (a view não
+                // junta tabelas nem inventa evento).
+                'linha_do_tempo' => method_exists($servico, 'linhaDoTempo') ? $servico->linhaDoTempo($idOs) : [],
+                // HOM-21/22: as negociações com identidade persistente, para os botões
+                // "Ver detalhes"/"Atualizar negociação" existirem sem adivinhação.
+                'negociacoes' => method_exists($servico, 'negociacoesDaOs') ? $servico->negociacoesDaOs($idOs) : [],
+                'vigente' => $vigente,
+                'hoje' => $servico->hoje(),
+                'finalizacoes' => $finalizacoes,
+                'servico' => $servico,
+            ];
+        } catch (Throwable $e) {
+            log_message('error', 'compromissosDaOsParaTela: ' . $e->getMessage());
+
+            return ['disponivel' => false, 'linhas' => [], 'transicoes' => [], 'linha_do_tempo' => [], 'negociacoes' => [], 'vigente' => null, 'hoje' => '', 'finalizacoes' => [], 'servico' => null];
         }
     }
 

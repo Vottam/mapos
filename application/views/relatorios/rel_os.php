@@ -55,14 +55,16 @@
                                 <label for="">Status:</label>
                                 <select name="status" id="" class="span12">
                                     <option value=""></option>
-                                    <option value="Orçamento">Orçamento</option>
-                                    <option value="Aberto">Aberto</option>
-                                    <option value="Em Andamento">Em Andamento</option>
-                                    <option value="Finalizado">Finalizado</option>
-                                    <option value="Faturado">Faturado</option>
-                                    <option value="Cancelado">Cancelado</option>
-                                    <option value="Negociação">Negociação</option>
-                                    <option value="Aguardando Peças">Aguardando Peças</option>
+                                    <?php
+                                    // Lista operacional definitiva: exatamente os 7 status.
+                                    foreach (osStatusOperacionaisOpcoes() as $statusRelatorio) { ?>
+                                        <option value="<?= e($statusRelatorio) ?>"><?= e($statusRelatorio) ?></option>
+                                    <?php }
+                                    // OS legadas ainda não regularizadas continuam filtráveis
+                                    // como LEITURA de histórico, claramente identificadas.
+                                    foreach (['Faturado', 'Entregue'] as $statusLegadoRelatorio) { ?>
+                                        <option value="<?= e($statusLegadoRelatorio) ?>"><?= e($statusLegadoRelatorio) ?> (legado, em revisão)</option>
+                                    <?php } ?>
                                 </select>
                             </div>
                             <div class="span6">

@@ -32,7 +32,9 @@ if (! function_exists('relatorioDefinicao')) {
             ['label' => $nome . ' (PDF)', 'url' => 'relatorios/' . $rota, 'icone' => $icone],
             ['label' => $nome . ' (planilha)', 'url' => 'relatorios/' . $rota . '?format=xls', 'icone' => 'download'],
         ];
-        $statusDaOs = array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STATUS_VARIANTES));
+        $statusDaOs = function_exists('osStatusOperacionaisOpcoes')
+            ? osStatusOperacionaisOpcoes()
+            : array_combine(OS_STATUS_OPERACIONAIS_IDS, OS_STATUS_OPERACIONAIS_IDS);
 
         $definicoes = [
             'clientes' => [
@@ -87,7 +89,9 @@ if (! function_exists('relatorioDefinicao')) {
                     ...$periodo('Data de'),
                     ['tipo' => 'busca', 'name' => 'cliente', 'label' => 'Cliente', 'url' => 'os/autoCompleteCliente', 'placeholder' => 'Nome, documento ou telefone'],
                     ['tipo' => 'busca', 'name' => 'responsavel', 'label' => 'Responsável', 'url' => 'os/autoCompleteUsuario', 'placeholder' => 'Nome do técnico'],
-                    ['tipo' => 'select', 'name' => 'status', 'label' => 'Status', 'opcoes' => $statusDaOs, 'placeholder' => 'Todos'],
+                    ['tipo' => 'select', 'name' => 'status', 'label' => 'Status operacional', 'opcoes' => $statusDaOs, 'placeholder' => 'Todos'],
+                    ['tipo' => 'select', 'name' => 'entrega', 'label' => 'Entrega', 'opcoes' => ['entregues' => 'Entregues', 'nao_entregues' => 'Não entregues'], 'placeholder' => 'Todos'],
+                    ['tipo' => 'select', 'name' => 'faturamento', 'label' => 'Faturamento', 'opcoes' => ['faturados' => 'Faturados', 'sem_faturamento' => 'Sem faturamento'], 'placeholder' => 'Todos'],
                     ['tipo' => 'checkbox', 'name' => 'indicadores', 'value' => '1', 'label' => 'Incluir indicadores gerenciais'],
                     $formato(),
                 ],

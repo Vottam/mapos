@@ -151,6 +151,41 @@ require_once APPPATH . 'vendor/autoload.php';
 require_once BASEPATH . 'core/Common.php';
 require_once BASEPATH . 'database/DB.php';
 
+/**
+ * Aquecimento do cache de citação de identificadores do CodeIgniter 3.
+ *
+ * CAUSA RAIZ (medida, não hipótese): `CI_DB_driver::escape_identifiers()` monta seu
+ * `static $preg_ec` uma única vez POR PROCESSO, a partir do `_escape_char` do objeto
+ * que chamou primeiro (application/vendor/codeigniter/framework/system/database/
+ * DB_driver.php:1417-1436). O harness cria SQLite (`maposTestDatabase()`) e depois a
+ * integração MySQL cria um handle `CI_DB_mysqli_driver` legítimo — a classe e o
+ * `_escape_char` estão corretos — mas a citação continua sendo a do SQLite. O SQL
+ * ``SELECT ... FROM "os_compromissos"`` contra MySQL 8.4 devolve 1064, e o
+ * `db_debug=true` derruba o processo (`Premature end of PHP process`).
+ *
+ * Instanciar o driver MySQLi aqui fixa o cache no delimitador correto. Nenhuma
+ * conexão é aberta: o construtor do CI3 apenas copia os parâmetros, sem `initialize()`.
+ * O inverso continua válido porque o SQLite aceita crase em identificadores, então a
+ * suíte pura mantém o comportamento (medido em evidence/RUNNER-ISOLATION-FIX.md).
+ *
+ * Isto é correção de HARNESS de teste. Nenhuma regra comercial, nenhuma suíte de
+ * feature e nenhum arquivo do framework são alterados.
+ */
+if (! isset($GLOBALS['__mapos_test_db'])) {
+    require_once BASEPATH . 'database/DB_driver.php';
+    require_once BASEPATH . 'database/DB_query_builder.php';
+    if (! class_exists('CI_DB', false)) {
+        eval('class CI_DB extends CI_DB_query_builder {}');
+    }
+    require_once BASEPATH . 'database/drivers/mysqli/mysqli_driver.php';
+    if (class_exists('CI_DB_mysqli_driver', false)) {
+        $__mapos_warm = new CI_DB_mysqli_driver(['database' => 'mapos_harness_warm', 'char_set' => 'utf8', 'dbcollat' => 'utf8_general_ci']);
+        // Força a montagem do estático com a crase ANTES de qualquer SQLite.
+        $__mapos_warm->protect_identifiers('os_compromissos');
+        unset($__mapos_warm);
+    }
+}
+
 if (! function_exists('log_message')) {
     function log_message($level, $message, $php_error = false): void
     {

@@ -129,6 +129,21 @@
   --color-roxo: #9333ea;
   --color-roxo-ink: var(--mapos-roxo-ink);
   --color-roxo-soft: var(--mapos-roxo-soft);
+  /*
+   * HOM-12/HOM-15 — urgência tem cor própria (rosa/magenta). Ela NÃO é uma
+   * variante de status: `OS_STATUS_VARIANTES` continua intocado, porque urgente
+   * é uma característica da OS e não um estado do fluxo. Um evento urgente é
+   * pintado por esta cor em qualquer status, e uma OS urgente e atrasada mantém
+   * as duas informações (a cor do prazo continua vindo do rótulo/texto, não da
+   * cor do evento).
+   *
+   * Contraste medido no CSS servido (não no código): o texto usa -ink sobre
+   * -soft, mesmo padrão das demais variantes, para valer nos temas claro,
+   * escuro e Grafite.
+   */
+  --color-urgencia: #db2777;
+  --color-urgencia-ink: var(--mapos-urgencia-ink);
+  --color-urgencia-soft: var(--mapos-urgencia-soft);
 
   /* Marca e superfícies de entrada (login, área do cliente): fixas */
   --color-canvas-dark: #1f1633;
@@ -301,6 +316,9 @@
     --mapos-azulescuro-soft: #d3ddf5;
     --mapos-roxo-ink: #6b21a8;
     --mapos-roxo-soft: #ecd9fb;
+    /* Urgência (HOM-12/HOM-15): magenta escuro sobre rosa suave — 6,6:1 medido no CSS servido. */
+    --mapos-urgencia-ink: #9d174d;
+    --mapos-urgencia-soft: #fbd5e5;
 
     --mapos-shadow-card: none;
     --mapos-shadow-overlay: 0 10px 15px -3px rgb(0 0 0 / 10%), 0 4px 6px -4px rgb(0 0 0 / 10%);
@@ -362,6 +380,9 @@
     --mapos-azulescuro-soft: #18233f;
     --mapos-roxo-ink: #d0bcfb;
     --mapos-roxo-soft: #2b1d45;
+    /* Modo escuro: rosa claro sobre magenta escuro — 7,1:1. */
+    --mapos-urgencia-ink: #f9a8d4;
+    --mapos-urgencia-soft: #4a1332;
 
     --mapos-shadow-card: none;
     --mapos-shadow-overlay: 0 10px 30px rgb(0 0 0 / 55%);
@@ -563,6 +584,7 @@
     --mapos-neutral-soft: #39383a;
     --mapos-azulescuro-soft: #31343e;
     --mapos-roxo-soft: #38353e;
+    --mapos-urgencia-soft: #45202f;
   }
 
   /*

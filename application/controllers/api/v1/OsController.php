@@ -75,6 +75,12 @@ class OsController extends REST_Controller
         }
 
         $os = $this->os_model->getById($id);
+        if ($os !== null) {
+            $this->os_model->enriquecerSituacoesIndependentes($os);
+            $os->status_operacional = $os->status;
+            $os->situacao_faturamento = osSituacaoFaturamento($os)['situacao'];
+            $os->situacao_entrega_detalhe = osSituacaoEntrega($os);
+        }
         $os->produtos = $this->os_model->getProdutos($id);
         $os->servicos = $this->os_model->getServicos($id);
         $os->anexos = $this->os_model->getAnexos($id);
@@ -112,17 +118,33 @@ class OsController extends REST_Controller
         $_POST = (array) json_decode(file_get_contents('php://input'), true);
 
         $this->load->library('form_validation');
+        $this->load->helper(['os', 'status']);
 
+        $statusPost = trim((string) $this->post('status', true));
         if ($this->form_validation->run('os') == false) {
             $this->response([
                 'status' => false,
                 'message' => validation_errors(),
             ], REST_Controller::HTTP_BAD_REQUEST);
+            return;
+        }
+        if (! osStatusOperacionalValido($statusPost)) {
+            $this->response([
+                'status' => false,
+                'message' => 'Status operacional inválido pela API. ' . osMensagemStatusNaoAtribuivel($statusPost),
+            ], REST_Controller::HTTP_UNPROCESSABLE_ENTITY);
+            return;
         }
 
         $dataInicial = osDataParaBanco($this->post('dataInicial', true));
-        $dataFinal = osDataParaBanco($this->post('dataFinal', true));
-        if ($dataInicial === null || ($dataFinal !== null && $dataFinal < $dataInicial)) {
+        // §5/§7: `dataFinal` não é mais uma segunda fonte de prazo na API. Continua
+        // aceito no payload (contrato legado) mas como ALIAS da promessa: quem manda
+        // só dataFinal está pedindo um prazo, e esse prazo entra pelo caminho canônico
+        // — com validação de dia útil, capacidade e histórico. Escrevê-lo direto na
+        // coluna criaria duas verdades para o mesmo compromisso.
+        $dataFinalAlias = osDataParaBanco($this->post('dataFinal', true));
+        $promessaDaApi = osDataParaBanco($this->post('dataPrometida', true)) ?? $dataFinalAlias;
+        if ($dataInicial === null || ($promessaDaApi !== null && $promessaDaApi < $dataInicial)) {
             $this->response([
                 'status' => false,
                 'message' => 'Informe datas válidas para a OS.',
@@ -135,12 +157,11 @@ class OsController extends REST_Controller
             'dataInicial' => $dataInicial,
             'clientes_id' => $this->post('clientes_id', true),
             'usuarios_id' => $this->post('usuarios_id', true),
-            'dataFinal' => $dataFinal,
             'garantia' => $this->post('garantia', true),
             'garantias_id' => $termoGarantiaId,
             'descricaoProduto' => $this->post('descricaoProduto', true),
             'defeito' => $this->post('defeito', true),
-            'status' => $this->post('status', true),
+            'status' => $statusPost,
             'observacoes' => $this->post('observacoes', true),
             'laudoTecnico' => $this->post('laudoTecnico', true),
             'faturado' => 0,
@@ -151,20 +172,42 @@ class OsController extends REST_Controller
             'dataEntrega' => null,
         ]);
 
-        if (is_numeric($id = $this->os_model->add('os', $data, true))) {
-            $this->log_app('Adicionou uma OS. ID: ' . $id);
-
-            $this->response([
-                'status' => true,
-                'message' => 'OS adicionada com sucesso!',
-                'result' => $os,
-            ], REST_Controller::HTTP_CREATED);
+        $this->load->library('Os_compromisso_service');
+        $compromissoService = new Os_compromisso_service(['db' => $this->db]);
+        $prometidaRaw = $this->post('dataPrometida', true);
+        $prometida = osDataParaBanco($prometidaRaw) ?? $dataFinalAlias;
+        if ($prometidaRaw !== null && trim((string) $prometidaRaw) !== '' && osDataParaBanco($prometidaRaw) === null) {
+            $this->response(['status'=>false,'message'=>'Data prometida inválida. Use AAAA-MM-DD.','code'=>'data_invalida'], REST_Controller::HTTP_BAD_REQUEST);
+            return;
         }
-
+        $prometida ??= ($compromissoService->sugerirData()['data'] ?? null);
+        $resultadoCriacao = $compromissoService->criarOsComCompromisso($data, [
+            'data' => $prometida,
+            'etapa' => $this->post('etapaCompromisso', true) ?: 'diagnostico',
+            'urgente' => $this->post('urgente', true) === '1',
+            'usuarios_id' => (int) $this->post('usuarios_id', true),
+        ]);
+        if (! ($resultadoCriacao['ok'] ?? false)) {
+            $this->response([
+                'status' => false,
+                'message' => (string) ($resultadoCriacao['mensagem'] ?? 'Não foi possível criar a OS e sua primeira promessa.'),
+                'code' => $resultadoCriacao['codigo'] ?? 'os_commitment_create_failed',
+                'sugestao' => $resultadoCriacao['sugestao'] ?? null,
+            ], REST_Controller::HTTP_CONFLICT);
+            return;
+        }
+        $id = (int) $resultadoCriacao['os_id'];
+        if ($this->db->trans_status() === false) {
+            $this->response(['status'=>false,'message'=>'Falha transacional ao criar OS e promessa.'], REST_Controller::HTTP_INTERNAL_SERVER_ERROR);
+            return;
+        }
+        $this->log_app('Adicionou uma OS. ID: ' . $id);
         $this->response([
-            'status' => false,
-            'message' => 'Não foi possível adicionar a OS. Avise ao Administrador.',
-        ], REST_Controller::HTTP_INTERNAL_SERVER_ERROR);
+            'status' => true,
+            'message' => 'OS adicionada com sucesso.',
+            'result' => $this->os_model->getById($id),
+            'compromisso' => $resultadoCriacao['compromisso'] ?? null,
+        ], REST_Controller::HTTP_CREATED);
     }
 
     public function index_put($id)
@@ -200,12 +243,32 @@ class OsController extends REST_Controller
             ], REST_Controller::HTTP_BAD_REQUEST);
         }
 
-        $dataInicial = osDataParaBanco($this->put('dataInicial', true));
-        $dataFinal = osDataParaBanco($this->put('dataFinal', true));
-        if ($dataInicial === null || ($dataFinal !== null && $dataFinal < $dataInicial)) {
+        $statusPut = trim((string) $this->put('status', true));
+        $statusAtualOs = (string) ($os->status ?? '');
+        // Mantém inalterado um valor legado/histórico já persistido (Faturado,
+        // Entregue, Negociação ou Aprovado), sem permitir nova atribuição.
+        $mantendoLegado = osStatusNaoAtribuivel($statusPut)
+            && osStatusNaoAtribuivel($statusAtualOs)
+            && mb_strtolower($statusPut, 'UTF-8') === mb_strtolower($statusAtualOs, 'UTF-8');
+        if (! $mantendoLegado && ! osStatusOperacionalValido($statusPut)) {
             $this->response([
                 'status' => false,
-                'message' => 'Informe datas válidas para a OS.',
+                'message' => 'Status operacional inválido pela API. ' . osMensagemStatusNaoAtribuivel($statusPut),
+            ], REST_Controller::HTTP_UNPROCESSABLE_ENTITY);
+            return;
+        }
+
+        $dataInicial = osDataParaBanco($this->put('dataInicial', true));
+        // §5/§7/§9: no PUT, `dataFinal` NÃO pode mover o prazo por fora da renegociação.
+        // Antes, um PUT com dataFinal regravava a coluna e a listagem mostrava um
+        // compromisso novo sem acordo do cliente, sem histórico e sem validação de
+        // capacidade — exatamente a segunda fonte que a missão elimina. O campo continua
+        // aceito por contrato, mas é IGNORADO como fonte de prazo: para alterar a
+        // promessa o cliente usa dataPrometida, que exige acordo_cliente + motivo (F03).
+        if ($dataInicial === null) {
+            $this->response([
+                'status' => false,
+                'message' => 'Informe uma data inicial válida (AAAA-MM-DD).',
             ], REST_Controller::HTTP_BAD_REQUEST);
         }
         $termoGarantiaId = $this->put('termoGarantia', true);
@@ -215,7 +278,6 @@ class OsController extends REST_Controller
             'dataInicial' => $dataInicial,
             'clientes_id' => $this->put('clientes_id', true),
             'usuarios_id' => $this->put('usuarios_id', true),
-            'dataFinal' => $dataFinal,
             'garantia' => $this->put('garantia', true),
             'garantias_id' => $termoGarantiaId,
             'descricaoProduto' => $this->put('descricaoProduto', true),
@@ -223,14 +285,124 @@ class OsController extends REST_Controller
             'status' => $this->put('status', true),
             'observacoes' => $this->put('observacoes', true),
             'laudoTecnico' => $this->put('laudoTecnico', true),
-            // Atualização de status não pode apagar o faturamento existente.
+            // Atualização de status não pode alterar dimensões financeiras nem de entrega.
             'faturado' => (int) $os->faturado,
+            'lancamento' => $os->lancamento ?? null,
         ];
         $statusAnterior = (string) $os->status;
         $statusNovo = (string) $data['status'];
         $data = $this->os_model->dadosDaTransicaoDeEntrega($data, $os);
 
+        // Promessa/urgência canônicas: dataFinal continua a previsão legada.
+        $this->load->library('Os_compromisso_service');
+        $compromissoService = new Os_compromisso_service(['db' => $this->db]);
+        $promessaBruta = $this->put('dataPrometida', true);
+        $promessaPostada = osDataParaBanco($promessaBruta);
+        if ($promessaBruta !== null && trim((string) $promessaBruta) !== '' && $promessaPostada === null) {
+            $this->response(['status' => false, 'message' => 'Data prometida inválida. Use AAAA-MM-DD.', 'code' => 'data_invalida'], REST_Controller::HTTP_BAD_REQUEST);
+            return;
+        }
+        $compromissoAntes = $compromissoService->compromissoAtivo((int) $id);
+        $urgentePostada = $this->put('urgente', true) === '1';
+        // `acordo_cliente` só é obrigatório ao substituir uma promessa JÁ EXISTENTE.
+        // Registrar a primeira promessa de uma OS legada é regularização (F03).
+        $renegociacao = is_array($compromissoAntes)
+            && $promessaPostada !== null
+            && (string) $compromissoAntes['data_comprometida'] !== $promessaPostada;
+        // A nova promessa operacional NÃO exige concordância prévia do cliente (missão
+        // AUTOMATIC_COMMITMENT_REVIEW_ON_STATUS_TRANSITION, §6): a situação comercial
+        // registra o fato real e o Radar separa aceite, pendência, recusa e sem contato.
+        // Exigir `acordo_cliente=1` aqui bloquearia indevidamente a operação; o serviço
+        // `garantirCompromisso()` confere a coerência da situação e nunca fabrica aceite.
+        $situacaoApi = mb_strtolower(trim((string) $this->put('situacao_negociacao', true)), 'UTF-8');
+        $canalApi = mb_strtolower(trim((string) $this->put('canal_negociacao', true)), 'UTF-8');
+        $motivoApi = trim((string) $this->put('motivo', true));
+        $justificativaApi = trim((string) $this->put('justificativa_renegociacao', true));
+        $errosRenegociacaoApi = [];
+        if ($renegociacao) {
+            if (! in_array($situacaoApi, Os_compromisso_service::SITUACOES, true)) {
+                $errosRenegociacaoApi[] = 'situacao_negociacao deve refletir o contato real (inclusive sem_contato).';
+            }
+            if ($motivoApi === '') {
+                $errosRenegociacaoApi[] = 'motivo é obrigatório ao alterar a data prometida.';
+            }
+            if ($justificativaApi === '') {
+                $errosRenegociacaoApi[] = 'justificativa_renegociacao é obrigatória ao alterar a data prometida.';
+            }
+            if ($situacaoApi !== '' && ! in_array($situacaoApi, Os_compromisso_service::SITUACOES_SEM_CANAL, true)
+                && ! in_array($canalApi, Os_compromisso_service::CANAIS, true)) {
+                $errosRenegociacaoApi[] = 'canal_negociacao deve identificar a comunicação realmente ocorrida.';
+            }
+        }
+        if ($errosRenegociacaoApi !== []) {
+            $this->response([
+                'status' => false,
+                'message' => 'Alterar a data prometida exige registrar a situação real do contato, o motivo e a justificativa; acordo prévio não é obrigatório.',
+                'errors' => $errosRenegociacaoApi,
+                'code' => 'trilha_negociacao_incompleta',
+                'compromisso_atual' => is_array($compromissoAntes) ? $compromissoAntes['data_comprometida'] : null,
+            ], REST_Controller::HTTP_UNPROCESSABLE_ENTITY);
+            return;
+        }
+        // REVISÃO CONSCIENTE OBRIGATÓRIA — contrato equivalente da API (missão
+        // AUTOMATIC_COMMITMENT_REVIEW_ON_STATUS_TRANSITION, §9/A23/A24): o ingresso
+        // efetivo em Orçamento/Aguardando Peças exige decisão explícita
+        // `revisao_compromisso` = manter | nova_data | sem_compromisso. Um PUT direto
+        // sem decisão é recusado com 422 e o contexto da revisão — nunca gravado em
+        // silêncio. Regularização legada (`revisao_status_pendente`) não é transição
+        // operacional atual e fica fora do gate.
+        require_once APPPATH . 'libraries/Os_revisao_compromisso_status.php';
+        $regularizacaoStatusLegado = $this->db->field_exists('revisao_status_pendente', 'os')
+            && (int) ($os->revisao_status_pendente ?? 0) === 1
+            && osStatusOperacionalValido($statusPut);
+        $revisaoExigida = Os_revisao_compromisso_status::exigeRevisao($statusAnterior, $statusNovo, $regularizacaoStatusLegado);
+        $decisaoRevisao = Os_revisao_compromisso_status::normalizarDecisao($this->put('revisao_compromisso', true));
+        $promessaAlteradaNoEnvio = $renegociacao
+            || ($promessaPostada !== null && ! is_array($compromissoAntes));
+        if ($revisaoExigida && ! Os_revisao_compromisso_status::decisaoResolve($decisaoRevisao, $compromissoAntes, $promessaAlteradaNoEnvio)) {
+            $this->response([
+                'status' => false,
+                'message' => 'A mudança de ' . trim($statusAnterior) . ' para ' . trim($statusNovo)
+                    . ' exige revisão consciente da promessa: envie revisao_compromisso=manter, ou altere a dataPrometida (revisao_compromisso=nova_data). Nenhuma alteração foi gravada.',
+                'code' => Os_revisao_compromisso_status::CODIGO_REVISAO_OBRIGATORIA,
+                'revisao' => Os_revisao_compromisso_status::contexto($statusAnterior, $statusNovo, $compromissoAntes, $compromissoService->hoje()),
+            ], REST_Controller::HTTP_UNPROCESSABLE_ENTITY);
+            return;
+        }
+        $datasAgenda = [];
+        if (is_array($compromissoAntes)) {
+            $datasAgenda[] = (string) $compromissoAntes['data_comprometida'];
+        }
+        if ($promessaPostada !== null) {
+            $datasAgenda[] = $promessaPostada;
+        }
+        $datasAgenda = array_values(array_unique($datasAgenda));
+        $lockAgenda = false;
+        if ($datasAgenda !== []) {
+            $preparo = $compromissoService->prepararEdicaoOs($datasAgenda, (int) $id);
+            $lockAgenda = (bool) ($preparo['ok'] ?? false);
+            if (! $lockAgenda) {
+                $this->response([
+                    'status' => false,
+                    'message' => (string) ($preparo['mensagem'] ?? 'A agenda está sendo alterada. Tente novamente.'),
+                    'code' => $preparo['codigo'] ?? 'conflito_agenda',
+                ], REST_Controller::HTTP_CONFLICT);
+                return;
+            }
+        }
+
         $this->db->trans_begin();
+        if ($lockAgenda && ! $compromissoService->bloquearEdicaoOs($datasAgenda)) {
+            $this->db->trans_rollback();
+            $compromissoService->encerrarEdicaoOs();
+
+            $this->response([
+                'status' => false,
+                'message' => 'Não foi possível bloquear as datas da agenda; nenhuma alteração foi salva.',
+                'code' => 'conflito_agenda',
+            ], REST_Controller::HTTP_CONFLICT);
+            return;
+        }
         if (strtolower($this->put('status')) == 'cancelado' && strtolower($os->status) != 'cancelado') {
             $this->devolucaoEstoque($id);
         }
@@ -240,15 +412,67 @@ class OsController extends REST_Controller
 
         if ($this->os_model->edit('os', $data, 'idOs', $id)) {
             $usuarioId = isset($usuarioApi->usuario->idUsuarios) ? (int) $usuarioApi->usuario->idUsuarios : null;
+            // Promessa e transição de status acontecem na MESMA transação da OS.
+            $resultadoCompromisso = ['ok' => true];
+            if ($promessaPostada !== null) {
+                $resultadoCompromisso = $compromissoService->garantirCompromisso((int) $id, [
+                    'data' => $promessaPostada,
+                    'etapa' => $this->put('etapa', true) ?: (is_array($compromissoAntes) ? (string) $compromissoAntes['etapa'] : 'diagnostico'),
+                    'urgente' => $urgentePostada,
+                    'motivo' => $motivoApi,
+                    'acordo_cliente' => $this->put('acordo_cliente', true),
+                    'tipo' => $this->put('tipo_alteracao', true) ?: 'renegociacao',
+                    'canal' => $canalApi,
+                    'situacao' => $situacaoApi,
+                    'proposta' => $situacaoApi === Os_compromisso_service::SITUACAO_PENDENCIA ? $promessaPostada : null,
+                    'declaracao' => $justificativaApi,
+                    'usuarios_id' => $usuarioId,
+                ]);
+            } elseif (is_array($compromissoAntes)) {
+                // Sem data no payload: urgência pode mudar, mas a promessa fica.
+                $resultadoCompromisso = $compromissoService->garantirCompromisso((int) $id, [
+                    'data' => (string) $compromissoAntes['data_comprometida'],
+                    'etapa' => (string) $compromissoAntes['etapa'],
+                    'urgente' => $urgentePostada,
+                    'usuarios_id' => $usuarioId,
+                ]);
+            }
+            if (($resultadoCompromisso['ok'] ?? false) && trim($statusAnterior) !== trim($statusNovo)) {
+                $resultadoCompromisso = $compromissoService->aplicarTransicaoDeStatus((int) $id, $statusAnterior, $statusNovo, [
+                    'usuarios_id' => $usuarioId,
+                    'data_entrega' => $data['dataEntrega'] ?? null,
+                    'data_tecnica' => $this->put('dataTecnica', true) ?: null,
+                    'revisao_compromisso' => $decisaoRevisao,
+                    'revisao_motivo' => $this->put('revisao_motivo', true),
+                    'revisao_motivo_chave' => $this->put('revisao_motivo_chave', true),
+                    'promessa_alterada_na_edicao' => $promessaAlteradaNoEnvio,
+                    'regularizacao_legado' => $regularizacaoStatusLegado,
+                ]);
+            }
+            if (! ($resultadoCompromisso['ok'] ?? false)) {
+                $this->db->trans_rollback();
+                $compromissoService->encerrarEdicaoOs();
+
+                $this->response([
+                    'status' => false,
+                    'message' => (string) ($resultadoCompromisso['mensagem'] ?? 'A promessa de prazo não foi atualizada; a OS também foi revertida.'),
+                    'code' => $resultadoCompromisso['codigo'] ?? 'compromisso_recusado',
+                    'sugestao' => $resultadoCompromisso['sugestao'] ?? null,
+                ], REST_Controller::HTTP_CONFLICT);
+                return;
+            }
             $this->os_model->registrarStatus($id, $statusAnterior, $statusNovo, $usuarioId);
             if ($this->db->trans_status() === false) {
                 $this->db->trans_rollback();
+                $compromissoService->encerrarEdicaoOs();
                 $this->response([
                     'status' => false,
                     'message' => 'Não foi possível concluir a transição da OS.',
                 ], REST_Controller::HTTP_INTERNAL_SERVER_ERROR);
             }
             $this->db->trans_commit();
+            $compromissoService->encerrarEdicaoOs();
+            $lockAgenda = false;
 
             require_once APPPATH . 'libraries/Email_queue_policy.php';
             $statusPersistido = $this->os_model->getById((int) $id);
@@ -288,10 +512,14 @@ class OsController extends REST_Controller
                 'status' => true,
                 'message' => 'OS editada com sucesso!',
                 'result' => $os,
+                'compromisso' => $compromissoService->compromissoAtivo((int) $id),
             ], REST_Controller::HTTP_OK);
         }
 
         $this->db->trans_rollback();
+        if ($lockAgenda) {
+            $compromissoService->encerrarEdicaoOs();
+        }
         $this->response([
             'status' => false,
             'message' => 'Não foi possível editar a OS.',

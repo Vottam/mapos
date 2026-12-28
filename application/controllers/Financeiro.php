@@ -1086,7 +1086,11 @@ class Financeiro extends MY_Controller
                 $atualizarFaturado = $outras === 0;
             }
 
-            if ($atualizarFaturado && ! $this->db->set('faturado', 0)->where('idOs', (int) $osVinculos[0]->idOs)->update('os')) {
+            $setFaturadoZero = ['faturado' => 0];
+            if ($this->db->field_exists('revisao_faturamento_pendente', 'os')) {
+                $setFaturadoZero['revisao_faturamento_pendente'] = 0;
+            }
+            if ($atualizarFaturado && ! $this->db->set($setFaturadoZero)->where('idOs', (int) $osVinculos[0]->idOs)->update('os')) {
                 $this->db->trans_rollback();
                 $this->responderExclusaoLancamento(500, ['result' => false, 'message' => 'A exclusão não foi confirmada porque a OS não pôde ser atualizada.']);
 

@@ -21,6 +21,7 @@ $url = static fn (string $nome) => site_url('os/visualizar/' . $idOs) . ($nome =
         ['label' => 'Serviços', 'url' => $url('servicos'), 'active' => $aba === 'servicos', 'icon' => 'wrench', 'count' => count($servicos)],
         ['label' => 'Anexos', 'url' => $url('anexos'), 'active' => $aba === 'anexos', 'icon' => 'paperclip', 'count' => count($anexos)],
         ['label' => 'Anotações', 'short' => 'Notas', 'url' => $url('anotacoes'), 'active' => $aba === 'anotacoes', 'icon' => 'pencil', 'count' => count($anotacoes)],
+        ['label' => 'Compromissos', 'url' => $url('compromissos'), 'active' => $aba === 'compromissos', 'icon' => 'calendar-days', 'count' => count((array) ($compromissos['linhas'] ?? []))],
         ['label' => 'Histórico', 'url' => $url('historico'), 'active' => $aba === 'historico', 'icon' => 'history'],
     ],
 ]) ?>

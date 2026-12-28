@@ -29,6 +29,22 @@ import { iniciarAutocompletes } from '../../lib/autocomplete.js';
 import { aplicarMascara } from '../formulario/padrao.js';
 import { iniciarModulos } from '../../app.js';
 
+/**
+ * Ações que esperam trechos HTML do servidor. Quando a resposta traz trechos mas
+ * nenhum existe na tela (ex.: renegociar estando em outra aba), um recarregamento
+ * é mais honesto do que deixar a página mostrando o prazo antigo.
+ */
+export const ACOES_COM_TRECHOS = [
+    'produto', 'servico', 'anexo', 'anotacao', 'desconto', 'desconto-item',
+    // HOM-16-R1: 'confirmacao' também mexe na linha do tempo do compromisso.
+    'renegociar', 'tentativa', 'correcao', 'confirmacao',
+    // HOM-22: atualizar uma negociação salva re-renderiza a aba (o movimento ganha a
+    // atualização com hora real), mas não move prazo nem vaga.
+    'negociacao',
+    // OPS-04: entrega física explícita e regularização de entrega legada.
+    'entregar', 'corrigir-entrega-legada',
+];
+
 /** Preço vindo do servidor ("49.9", 49.9) no formato do campo: "49,90". */
 export function formatarPreco(valor) {
     const numero = Number(String(valor ?? '').replace(',', '.'));
@@ -201,6 +217,9 @@ export default function iniciar(raiz, { post = postPadrao, doc = document, naveg
         }
 
         form.dataset.osEnviando = '1';
+        if (botao && (form.dataset.osAcao === 'entregar' || form.dataset.osAcao === 'corrigir-entrega-legada')) {
+            botao.disabled = true;
+        }
         marcarCarregando(botao, true);
 
         try {
@@ -227,12 +246,13 @@ export default function iniciar(raiz, { post = postPadrao, doc = document, naveg
                 return;
             }
 
+            const acaoEntrega = form.dataset.osAcao === 'entregar' || form.dataset.osAcao === 'corrigir-entrega-legada';
             const trocadas = aplicarTrechos(raiz, resposta?.html, trocar);
-            const temTrechosDaOs = ['produto', 'servico', 'anexo', 'anotacao', 'desconto', 'desconto-item'].includes(form.dataset.osAcao);
-            if (trocadas.length === 0 && temTrechosDaOs) {
-                // O servidor mandou trechos mas nenhum se aplicou à tela: um
-                // recarregamento com a URL atual (OS e aba na URL) é mais
-                // confiável do que deixar a tela desatualizada.
+            const temTrechosDaOs = ACOES_COM_TRECHOS.includes(form.dataset.osAcao);
+            if ((trocadas.length === 0 && temTrechosDaOs) || (acaoEntrega && resposta?.recarregar)) {
+                if (resposta?.message) {
+                    mostrarToast({ mensagem: resposta.message, variante: resposta?.ja_entregue ? 'info' : 'success' }, doc);
+                }
                 navegar(window.location.href);
                 return;
             }

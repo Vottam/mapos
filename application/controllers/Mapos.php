@@ -51,12 +51,53 @@ class Mapos extends MY_Controller
             $painel['os_status_ativo'] = painelStatusAtivo(painelAbasStatus(PAINEL_OS_ANDAMENTO), $painel['os_abas_contagem'], $this->input->get('os_tab'));
             $painel['os_lista'] = $this->mapos_model->osParaPainel([$painel['os_status_ativo']], 8);
             $painel['acoes_os'] = ['ver' => $this->permite('vOs'), 'editar' => $this->permite('eOs'), 'imprimir' => $this->permite('vOs')];
+
+            // Compromissos de hoje na agenda existente (mesma regra do serviço; sem
+            // contagem reimplementada na view). Degrada para vazio sem schema.
+            try {
+                require_once APPPATH . 'libraries/Os_compromisso_service.php';
+                $compromissos = new Os_compromisso_service(['db' => $this->db]);
+                $painel['agenda_hoje'] = $compromissos->resumoDoDia($hoje);
+            } catch (Throwable $e) {
+                log_message('error', 'painel agenda_hoje: ' . $e->getMessage());
+                $painel['agenda_hoje'] = null;
+            }
+
+            // Radar de Qualidade (compromissos): a janela vem do MESMO parser do
+            // Radar de Rentabilidade, então os dois relatórios falam do mesmo
+            // período. Os números vêm do serviço canônico; a view não reimplementa
+            // fórmula. Sem schema ou sem amostra, aparece "Sem dados suficientes"
+            // (nunca 100% fictício).
+            $qualidadeJanela = (string) $this->input->get('radar_periodo');
+            $qualidadeMes = (string) $this->input->get('radar_mes');
+            $qualidadeAno = (int) $this->input->get('radar_ano');
+            [$qualidadeDe, $qualidadeAte] = $this->periodoRadarDetalhado(
+                in_array($qualidadeJanela, ['civil', 'mes', '3m'], true) ? $qualidadeJanela : '12m',
+                $qualidadeAno > 1900 ? $qualidadeAno : $anoAtual,
+                preg_match('/^\\d{4}-(0[1-9]|1[0-2])$/', $qualidadeMes) ? $qualidadeMes : null,
+                $hoje
+            );
+            try {
+                require_once APPPATH . 'libraries/Os_compromisso_service.php';
+                $servicoQualidade = new Os_compromisso_service(['db' => $this->db]);
+                $responsavelFiltro = (int) $this->input->get('responsavel');
+                $painel['qualidade'] = painelRadarQualidade($servicoQualidade->qualidade([
+                    'de' => $qualidadeDe,
+                    'ate' => $qualidadeAte,
+                    'usuarios_id' => $responsavelFiltro > 0 ? $responsavelFiltro : null,
+                ]));
+                $painel['qualidade_responsavel'] = $responsavelFiltro;
+            } catch (Throwable $e) {
+                log_message('error', 'painel radar qualidade: ' . $e->getMessage());
+                $painel['qualidade'] = null;
+                $painel['qualidade_responsavel'] = 0;
+            }
         }
 
         if ($pode['vendas']) {
             $vendasPorStatus = $this->mapos_model->contarPorStatus('vendas');
             $painel['vendas_por_status'] = $vendasPorStatus;
-            $painel['vendas_status_ativo'] = painelStatusAtivo(painelAbasStatus(PAINEL_VENDAS_ABAS), $vendasPorStatus, $this->input->get('vendas_tab'));
+            $painel['vendas_status_ativo'] = painelStatusAtivo(painelAbasVendas($vendasPorStatus), $vendasPorStatus, $this->input->get('vendas_tab'));
             $painel['vendas_lista'] = $this->mapos_model->vendasParaPainel([$painel['vendas_status_ativo']], 8);
             $painel['acoes_vendas'] = ['ver' => $this->permite('vVenda'), 'editar' => $this->permite('eVenda'), 'imprimir' => $this->permite('vVenda')];
         }
@@ -799,6 +840,75 @@ class Mapos extends MY_Controller
     }
 
     /**
+     * Central de provedores e grade anual do calendário operacional inteligente.
+     * Escopo cSistema: somente leitura GET; toda gravação é POST com CSRF, e a
+     * camada administrativa preserva compromissos/promessas e decisões existentes.
+     */
+    public function calendarioOperacional()
+    {
+        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'cSistema')) {
+            return redirect(base_url());
+        }
+        $this->load->helper(['url', 'os']);
+        // `libraries/` do CI3 não tem autoload de classe, e a ordem importa: o
+        // require interno de dependências acontece no construtor de
+        // Os_calendario_funcionamento, mas nós instanciamos Os_calendario_operacional
+        // ANTES dele. Carregar só o funcionamento dava 500 em produção
+        // ("Class Os_calendario_operacional not found") mesmo com os testes verdes,
+        // porque o bootstrap dos testes já tinha carregado as duas classes.
+        require_once APPPATH . 'libraries/Os_calendario_operacional.php';
+        require_once APPPATH . 'libraries/Os_calendario_funcionamento.php';
+        $cal = new Os_calendario_operacional(['db' => $this->db]);
+        $operacao = new Os_calendario_funcionamento(['db' => $this->db, 'calendario' => $cal]);
+        $ano = (int) $this->input->get('ano', true);
+        if ($ano < 1900 || $ano > 2199) {
+            $ano = (int) date('Y');
+        }
+        $this->data['titulo'] = 'Calendário operacional inteligente';
+        $this->data['estado'] = $operacao->estadoProvedores();
+        $this->data['grade'] = $operacao->gradeAno($ano);
+        $this->data['aviso_revisao'] = $operacao->avisoRevisaoAnual();
+        $this->data['historico_importacoes'] = $operacao->historicoImportacoes(10);
+        $this->data['ano'] = $ano;
+        $this->data['url_acao'] = site_url('mapos/calendarioOperacionalAcao');
+        $this->data['url_grade'] = site_url('mapos/calendarioOperacional');
+        $this->data['view'] = 'mapos/calendario_operacional';
+
+        return $this->layout();
+    }
+
+    /** Ações administrativas do calendário (XHR JSON, CSRF, cSistema). */
+    public function calendarioOperacionalAcao()
+    {
+        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'cSistema')) {
+            return $this->output->set_content_type('application/json')->set_status_header(403)->set_output(json_encode(['ok' => false, 'message' => 'Acesso não autorizado.']));
+        }
+        if ($this->input->method() !== 'post') {
+            return $this->output->set_content_type('application/json')->set_status_header(405)->set_output(json_encode(['ok' => false, 'message' => 'Use POST.']));
+        }
+                require_once APPPATH . 'libraries/Os_calendario_operacional.php';
+        require_once APPPATH . 'libraries/Os_calendario_funcionamento.php';
+        $cal = new Os_calendario_operacional(['db' => $this->db]);
+        $operacao = new Os_calendario_funcionamento(['db' => $this->db, 'calendario' => $cal]);
+        $acao = trim((string) $this->input->post('acao', true));
+        $resultado = match ($acao) {
+            'configurar' => $operacao->salvarConfiguracao($this->input->post() ?: []),
+            'testar' => $operacao->testarConexao((string) $this->input->post('provedor', true), (int) $this->input->post('ano')),
+            'importar' => $operacao->importar((int) $this->input->post('ano'), ['usuarios_id' => (int) $this->session->userdata('id_admin')]),
+            'funcionamento' => $operacao->definirFuncionamento($this->input->post() + ['usuarios_id' => (int) $this->session->userdata('id_admin')]),
+            'fechar' => $operacao->fecharDia($this->input->post() + ['usuarios_id' => (int) $this->session->userdata('id_admin')]),
+            'limpar' => $operacao->limparFuncionamento((string) $this->input->post('data', true)),
+            default => ['ok' => false, 'codigo' => 'acao_invalida', 'mensagem' => 'Ação de calendário desconhecida.'],
+        };
+        $status = ($resultado['ok'] ?? false) ? 200 : 422;
+        if ($status === 200) {
+            log_info('Atualizou o calendário operacional: ' . $acao . '.');
+        }
+
+        return $this->output->set_content_type('application/json')->set_status_header($status)->set_output(json_encode($resultado, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    /**
      * Configurações do sistema (#2846), em abas por link (?aba=). Cada aba é
      * um formulário que grava só os campos dela, na tabela configuracoes ou
      * no .env (configuracaoCampos()). Segredos do .env não voltam para a tela
@@ -971,8 +1081,14 @@ class Mapos extends MY_Controller
             redirect(base_url());
         }
         $this->load->model('os_model');
-        // Status fora da lista é ignorado (mostra todos).
-        $status = listagemFiltros(['status' => array_keys(OS_STATUS_VARIANTES)], $this->input->get())['status'] ?? null;
+        $this->load->helper('status');
+        // Status fora da lista é ignorado (mostra todos). A agenda trabalha com
+        // os 7 status operacionais definitivos e, enquanto existirem OS legadas
+        // ainda não regularizadas, também com Faturado/Entregue — leitura de
+        // histórico, nunca atribuição. Negociação e Aprovado foram removidos da
+        // lista operacional definitiva.
+        $statusCalendario = array_merge(OS_STATUS_OPERACIONAIS_IDS, OS_STATUS_LEGADOS_NAO_OPERACIONAIS);
+        $status = listagemFiltros(['status' => $statusCalendario], $this->input->get())['status'] ?? null;
         // O FullCalendar manda start/end em ISO 8601; sem eles (ou com lixo) a
         // consulta virava `dataFinal >= NULL` e quebrava com erro 500 (#2901).
         $start = dataIsoParaYmd($this->input->get('start'));
@@ -992,17 +1108,165 @@ class Mapos extends MY_Controller
         );
         // Só texto e URLs (painelEventoDaOs()); o painel monta o modal.
         $this->load->helper(['os', 'painel']);
+        require_once APPPATH . 'libraries/Os_compromisso_prazo.php';
+        require_once APPPATH . 'models/Os_compromisso_model.php';
         $podeEditar = $this->permite('eOs');
+        $hoje = (new DateTimeImmutable('now', Os_compromisso_prazo::zona()))->format('Y-m-d');
+        // Compromissos vigentes em lote: a agenda é uma tela grande, um SELECT por
+        // OS deixaria o feed lento e a regra de prazo acabaria duplicada na view.
+        $modelo = new Os_compromisso_model(['db' => $this->db]);
+        $ativos = $modelo->esquemaPronto()
+            ? $modelo->compromissosAtivosPorOsLote(array_map(static fn ($os): int => (int) $os->idOs, $allOs))
+            : [];
         $events = array_map(fn ($os) => painelEventoDaOs(
             $os,
             site_url('os/visualizar/' . (int) $os->idOs),
-            $podeEditar && $this->os_model->isEditable($os->idOs) ? site_url('os/editar/' . (int) $os->idOs) : null
+            $podeEditar && $this->os_model->isEditable($os->idOs) ? site_url('os/editar/' . (int) $os->idOs) : null,
+            $ativos[(int) $os->idOs] ?? null,
+            $hoje
         ), $allOs);
 
         return $this->output
             ->set_content_type('application/json')
             ->set_status_header(200)
             ->set_output(json_encode($events));
+    }
+
+    /**
+     * Resumo operacional de um dia para a agenda: capacidade, vagas, vencidos,
+     * urgências e equipamentos aguardando retirada. Somente leitura; usa a MESMA
+     * regra do serviço (nenhuma contagem reimplementada na view) e a agenda
+     * existente do painel como consumidora.
+     */
+    public function agendaCompromissos()
+    {
+        if (! $this->permite('vOs')) {
+            return $this->output->set_content_type('application/json')->set_status_header(403)->set_output(json_encode(['ok' => false, 'message' => 'Acesso não autorizado.']));
+        }
+        $data = osDataParaBanco($this->input->get('data', true));
+        if ($data === null) {
+            return $this->output->set_content_type('application/json')->set_status_header(400)->set_output(json_encode(['ok' => false, 'message' => 'Informe data válida (AAAA-MM-DD).']));
+        }
+        $this->load->library('Os_compromisso_service');
+        $service = new Os_compromisso_service(['db' => $this->db]);
+        $agenda = $service->agenda($data);
+
+        return $this->output
+            ->set_content_type('application/json')
+            ->set_status_header(($agenda['ok'] ?? false) ? 200 : 400)
+            ->set_output(json_encode($agenda));
+    }
+
+    /** Leitura da capacidade para o formulário de promessa; não grava nem reserva. */
+    public function compromissoDisponibilidade()
+    {
+        if (! $this->permite('vOs')) {
+            return $this->output->set_content_type('application/json')->set_status_header(403)->set_output(json_encode(['ok'=>false,'message'=>'Acesso não autorizado.']));
+        }
+        $data = osDataParaBanco($this->input->get('data', true));
+        if ($data === null) {
+            return $this->output->set_content_type('application/json')->set_status_header(400)->set_output(json_encode(['ok'=>false,'message'=>'Data inválida.']));
+        }
+        // `os` desconta a própria reserva: editar uma OS não pode fazê-la competir
+        // com a vaga que já é dela.
+        $excluir = is_numeric($this->input->get('os')) ? max(0, (int) $this->input->get('os')) : null;
+        $this->load->library('Os_compromisso_service');
+        $service = new Os_compromisso_service(['db' => $this->db]);
+
+        return $this->output->set_content_type('application/json')->set_status_header(200)->set_output(json_encode($service->disponibilidade($data, $excluir)));
+    }
+
+    /**
+     * Calendário mensal de disponibilidade: ocupação, capacidade, feriados e
+     * cobertura do ano, para o modal de conflito escolher outra data com o
+     * quadro real na tela. É somente leitura e usa o MESMO serviço (nenhuma regra
+     * de capacidade ou de calendário reimplementada aqui).
+     *
+     * `mes` = AAAA-MM; sem ele, o mês corrente. `os` desconta a própria reserva.
+     */
+    public function calendarioDisponibilidade()
+    {
+        if (! $this->permite('vOs')) {
+            return $this->output->set_content_type('application/json')->set_status_header(403)->set_output(json_encode(['ok' => false, 'message' => 'Acesso não autorizado.']));
+        }
+        $mes = (string) $this->input->get('mes', true);
+        if (preg_match('/^(\d{4})-(0[1-9]|1[0-2])$/', $mes, $p) !== 1) {
+            $agora = new DateTimeImmutable('now', new DateTimeZone('America/Sao_Paulo'));
+            $p = [$agora->format('Y-m'), $agora->format('Y'), $agora->format('m')];
+        }
+        $excluir = is_numeric($this->input->get('os')) ? max(0, (int) $this->input->get('os')) : null;
+        $this->load->library('Os_compromisso_service');
+        $service = new Os_compromisso_service(['db' => $this->db]);
+        $calendario = $service->calendario();
+        $ano = (int) $p[1];
+        $mesNum = (int) $p[2];
+        $inicioMes = sprintf('%04d-%02d-01', $ano, $mesNum);
+        $fimMes = (new DateTimeImmutable($inicioMes))->modify('last day of this month')->format('Y-m-d');
+        // Chamado em loop por dia: um SELECT por data seriam 31 consultas por mês
+        // navegado. O calendário pré-carrega o mês inteiro de uma vez.
+        if ($calendario !== null && $calendario->esquemaDisponivel()) {
+            $calendario->cobrirIntervalo($inicioMes, $fimMes);
+        }
+
+        $datas = [];
+        $cursor = new DateTimeImmutable($inicioMes);
+        $fim = $cursor->modify('last day of this month');
+        while ($cursor <= $fim) {
+            $datas[] = $cursor->format('Y-m-d');
+            $cursor = $cursor->modify('+1 day');
+        }
+        $ocupacao = $service->ocupacao($datas, $excluir);
+        $saida = [];
+        foreach ($datas as $data) {
+            $linha = $ocupacao[$data] ?? [];
+            $situacao = null;
+            if ($calendario !== null && $calendario->esquemaDisponivel()) {
+                $situacao = $calendario->situacao($data);
+            }
+            $saida[$data] = [
+                'data' => $data,
+                'util' => $situacao !== null ? (bool) $situacao['util'] : (bool) ($linha['util'] ?? true),
+                'feriado' => $situacao !== null && in_array((string) ($situacao['motivo'] ?? ''), ['feriado', 'fechamento', 'folga_declarada'], true)
+                    ? ['nome' => $situacao['nome'] ?? null, 'abrangencia' => $situacao['abrangencia'] ?? null, 'tipo' => $situacao['motivo']]
+                    : null,
+                'capacidade' => (int) ($linha['capacidade'] ?? 0),
+                'capacidade_valida' => (bool) ($linha['capacidade_valida'] ?? false),
+                'ocupacao' => (int) ($linha['ocupacao'] ?? 0),
+                'vagas' => (int) ($linha['vagas'] ?? 0),
+                'esgotado' => (bool) ($linha['esgotado'] ?? false),
+                'excedido' => (bool) ($linha['excedido'] ?? false),
+                'rotulo' => (string) ($linha['rotulo'] ?? ''),
+                // Fatos do dia operacional: sem eles a tela não consegue distinguir
+                // "dia passado" de "dia sem vaga", e anunciava vaga verde em data que
+                // o serviço recusaria no salvamento (requisito §9/§10 da homologação).
+                'data_passada' => (bool) ($linha['data_passada'] ?? false),
+                'e_hoje' => (bool) ($linha['e_hoje'] ?? false),
+                'dia_operacional' => (string) ($linha['dia_operacional'] ?? ''),
+            ];
+            // Data passada nunca mostra vaga disponível: não é dia em que se possa
+            // prometer, com ou sem urgência. A consulta histórica continua 200.
+            if ($saida[$data]['data_passada']) {
+                $saida[$data]['vagas'] = 0;
+                $saida[$data]['disponivel_normal'] = false;
+            }
+            // O dia não útil não tem vaga normal, mesmo que a capacidade sobre.
+            if (! $saida[$data]['util']) {
+                $saida[$data]['vagas'] = 0;
+                $saida[$data]['disponivel_normal'] = false;
+            } else {
+                $saida[$data]['disponivel_normal'] = (bool) ($linha['disponivel'] ?? false);
+            }
+        }
+
+        return $this->output->set_content_type('application/json')->set_status_header(200)->set_output(json_encode([
+            'ok' => true,
+            'ano' => $ano,
+            'mes' => $mesNum,
+            'dias' => $saida,
+            'cobertura' => $calendario !== null ? $calendario->cobertura($ano) : ['ano' => $ano, 'situacao' => 'desconhecida'],
+            'localizacao' => $calendario !== null ? $calendario->localizacao() : null,
+            'sugestao' => $service->sugerirData($excluir),
+        ]));
     }
 
     /** Normaliza as janelas temporais do Radar sem manter estado ou cache. */

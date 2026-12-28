@@ -69,7 +69,9 @@ if (! function_exists('configuracaoCampos')) {
      */
     function configuracaoCampos(string $aba): array
     {
-        $statusOs = array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STATUS_VARIANTES));
+        $statusOs = function_exists('osStatusOperacionaisOpcoes')
+            ? osStatusOperacionaisOpcoes()
+            : array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STATUS_VARIANTES));
 
         return match ($aba) {
             'geral' => [
@@ -83,10 +85,14 @@ if (! function_exists('configuracaoCampos')) {
                 'control_editos' => ['destino' => 'config', 'tipo' => 'sim_nao', 'rotulo' => 'Permitir editar OS faturada ou cancelada'],
                 'os_status_list' => ['destino' => 'config', 'tipo' => 'status', 'rotulo' => 'Status mostrados na listagem de OS', 'opcoes' => $statusOs, 'ajuda' => 'Sem filtro, a listagem mostra só estes. Os demais aparecem ao filtrar pelo status.'],
                 'control_2vias' => ['destino' => 'config', 'tipo' => 'sim_nao', 'rotulo' => 'Imprimir a OS em 2 vias'],
+                'os_capacidade_diaria' => ['destino' => 'config', 'tipo' => 'numero', 'rotulo' => 'Capacidade diária de ordens de serviço', 'obrigatorio' => true, 'min' => 1, 'max' => 5, 'grupo' => 'Capacidade e compromissos', 'ajuda' => 'Quantidade padrão de compromissos técnicos que podem ser programados por dia útil. Serviços urgentes podem exceder essa capacidade. A alteração não desloca compromissos existentes.'],
+                'os_calendario_central_atalho' => ['destino' => 'config', 'tipo' => 'acao', 'rotulo' => 'Provedores e calendário anual', 'grupo' => 'Calendário operacional', 'ajuda' => 'Importação assistida, revisão anual, funcionamento aberto/fechado e capacidade específica por data. As APIs são fontes auxiliares; a oficina define quando trabalha.'],
                 'IMPRIMIR_ANEXOS' => ['destino' => 'env', 'tipo' => 'bool_env', 'rotulo' => 'Imprimir os anexos (imagens) com a OS'],
                 'os_notification' => ['destino' => 'config', 'tipo' => 'opcao', 'rotulo' => 'Quem recebe o e-mail da OS', 'grupo' => 'Notificações', 'opcoes' => ['todos' => 'Todos (cliente, técnico e emitente)', 'cliente' => 'Só o cliente', 'tecnico' => 'Só o técnico', 'emitente' => 'Só o emitente', 'nenhum' => 'Ninguém']],
                 'email_automatico' => ['destino' => 'config', 'tipo' => 'sim_nao', 'rotulo' => 'Enviar o e-mail ao criar e editar a OS'],
-                'os_email_statuses' => ['destino' => 'config', 'tipo' => 'status', 'rotulo' => 'Status que enviam e-mail automático ao cliente', 'grupo' => 'Notificações', 'opcoes' => $statusOs, 'permitir_vazio' => true, 'ajuda' => 'Selecione os status autorizados. Se nenhum estiver marcado, não haverá notificação automática por status.'],
+                'os_email_statuses' => ['destino' => 'config', 'tipo' => 'status', 'rotulo' => 'Status que enviam e-mail automático ao cliente', 'grupo' => 'Notificações', 'opcoes' => $statusOs, 'permitir_vazio' => true, 'ajuda' => 'Selecione os status operacionais autorizados. Se nenhum estiver marcado, não haverá notificação automática por status.'],
+                'os_email_notificar_faturamento' => ['destino' => 'config', 'tipo' => 'sim_nao', 'rotulo' => 'Notificar faturamento efetivo da OS', 'ajuda' => 'Notifica somente quando o faturamento real é concluído (independente do status operacional), respeitando a política de notificações acima.'],
+                'os_email_notificar_entrega' => ['destino' => 'config', 'tipo' => 'sim_nao', 'rotulo' => 'Notificar entrega física da OS', 'ajuda' => 'Notifica somente quando a entrega física é confirmada (independente do status operacional), respeitando a política de notificações acima.'],
                 'notifica_whats' => ['destino' => 'config', 'tipo' => 'area', 'rotulo' => 'Mensagem de WhatsApp da OS', 'max' => 2000, 'ajuda' => 'Use os marcadores abaixo; eles são trocados pelos dados da OS.'],
             ],
             'vendas' => [
@@ -209,8 +215,25 @@ if (! function_exists('configuracaoDadosDoFormulario')) {
                     $valor = (string) json_encode($escolhidos, JSON_UNESCAPED_UNICODE);
                     break;
                 case 'numero':
-                    if ($texto !== '' && (! ctype_digit($texto) || strlen($texto) > ($campo['max'] ?? 10))) {
-                        $erros[$nome] = 'Use só números.';
+                    // Em branco continua permitido: era assim antes (a checagem de
+                    // 'obrigatorio' abaixo cuida disso), e campos como EMAIL_SMTP_PORT
+                    // dependem de poder ficar vazios. Máximo é tamanho de dígitos.
+                    $minimo = (int) ($campo['min'] ?? 0);
+                    $digitos = (int) ($campo['max'] ?? 10);
+                    if ($texto === '') {
+                        $valor = '';
+                        break;
+                    }
+                    if (! ctype_digit($texto)) {
+                        $erros[$nome] = 'Use só números inteiros.';
+                        break;
+                    }
+                    if (strlen($texto) > $digitos) {
+                        $erros[$nome] = 'Use no máximo ' . $digitos . ' dígitos.';
+                        break;
+                    }
+                    if ((int) $texto < $minimo) {
+                        $erros[$nome] = 'Use um valor igual ou maior que ' . $minimo . '.';
                         break;
                     }
                     $valor = $texto;

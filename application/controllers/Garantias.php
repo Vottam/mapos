@@ -149,6 +149,25 @@ class Garantias extends MY_Controller
         return $this->layout();
     }
 
+    /**
+     * HOM-19 — ficha do termo de garantia no shell v5.
+     *
+     * Duas falhas do mesmo contrato, com a mesma raiz do HOM-17 (controller ligado à
+     * view de outro shell):
+     *
+     *  1. a rota renderizava `garantias/visualizarGarantia`, a view LEGADA
+     *     (Bootstrap `widget-box`/`table`) dentro do shell v5, enquanto a ficha moderna
+     *     `garantias/visualizar.php` (#2845) existia no runtime sem ninguém chamá-la. A
+     *     rota NÃO é órfã: a listagem `garantias/gerenciar` aponta para ela na coluna
+     *     Referência e no botão "Ver" — era exatamente a tela quebrada.
+     *  2. `getById()` devolve `null` para termo inexistente (o JOIN com `usuarios` não
+     *     materializa linha), e a view legada acessava `$result->idGarantias` sem
+     *     guarda: HTTP 500 com stack trace no runtime de desenvolvimento.
+     *
+     * A correção é a mesma homologada em HOM-17: ligar a ficha existente, guardar o
+     * inexistente com redirect + flash e dar à view as ações que ela declara (editar na
+     * topbar, imprimir no corpo). Datas, vigência e regras de cálculo não são tocadas.
+     */
     public function visualizar()
     {
         if (! $this->uri->segment(3) || ! is_numeric($this->uri->segment(3))) {
@@ -161,12 +180,24 @@ class Garantias extends MY_Controller
             redirect(base_url());
         }
 
-        $this->data['custom_error'] = '';
-        $this->load->model('mapos_model');
-        $this->data['result'] = $this->garantias_model->getById($this->uri->segment(3));
-        $this->data['emitente'] = $this->mapos_model->getEmitente();
+        $idGarantia = (int) $this->uri->segment(3);
+        $garantia = $this->garantias_model->getById($idGarantia);
+        if (! $garantia) {
+            $this->session->set_flashdata('error', 'Termo de garantia não encontrado.');
+            redirect(site_url('garantias/gerenciar'));
+        }
 
-        $this->data['view'] = 'garantias/visualizarGarantia';
+        $this->data['custom_error'] = '';
+        $this->data['result'] = $garantia;
+        $this->data['pode'] = [
+            'editar' => $this->permite('eGarantia'),
+            'excluir' => $this->permite('dGarantia'),
+        ];
+        if ($this->data['pode']['editar']) {
+            $this->data['topbar_acao'] = ['label' => 'Editar termo', 'icon' => 'pencil', 'href' => site_url('garantias/editar/' . $idGarantia)];
+        }
+
+        $this->data['view'] = 'garantias/visualizar';
 
         return $this->layout();
     }

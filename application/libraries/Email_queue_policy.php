@@ -26,6 +26,30 @@ final class Email_queue_policy
             && in_array(trim($newStatus), self::selectedStatuses($config['os_email_statuses'] ?? $config['os_status_email_notify_list'] ?? null), true);
     }
 
+    /**
+     * Eventos independentes (faturamento real e entrega física real) configurados pelo
+     * administrador. Nunca habilita notificações desativadas nem hardcoda estados.
+     */
+    public static function automaticEventAllowed(array $config, string $evento): bool
+    {
+        if ((string) ($config['email_automatico'] ?? '0') !== '1') {
+            return false;
+        }
+        if ((string) ($config['os_notification'] ?? 'nenhum') === 'nenhum') {
+            return false;
+        }
+        $selecionados = self::selectedStatuses($config['os_email_statuses'] ?? $config['os_status_email_notify_list'] ?? null);
+        if ($evento === 'faturamento') {
+            return (string) ($config['os_email_notificar_faturamento'] ?? '0') === '1'
+                || in_array('Faturado', $selecionados, true);
+        }
+        if ($evento === 'entrega') {
+            return (string) ($config['os_email_notificar_entrega'] ?? '0') === '1'
+                || in_array('Entregue', $selecionados, true);
+        }
+        return false;
+    }
+
     public static function recipients(array $config, ?string $customer, ?string $technician, ?string $issuer): array
     {
         $mode = (string) ($config['os_notification'] ?? 'nenhum');

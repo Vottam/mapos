@@ -277,26 +277,45 @@ class Relatorios_model extends CI_Model
         return $result->result();
     }
 
-    public function osCustom($dataInicial = null, $dataFinal = null, $cliente = null, $responsavel = null, $status = null, $array = false)
+    public function osCustom($dataInicial = null, $dataFinal = null, $cliente = null, $responsavel = null, $status = null, $array = false, $entrega = null, $faturamento = null)
     {
         $whereData = '';
         $whereCliente = '';
         $whereResponsavel = '';
         $whereStatus = '';
+        $whereEntrega = '';
+        $whereFaturamento = '';
         if ($dataInicial != null) {
-            $whereData .= 'AND dataInicial >= ' . $this->db->escape($dataInicial);
+            $whereData .= 'AND os.dataInicial >= ' . $this->db->escape($dataInicial);
         }
         if ($dataFinal != null) {
-            $whereData .= 'AND dataInicial <= ' . $this->db->escape($dataFinal);
+            $whereData .= 'AND os.dataInicial <= ' . $this->db->escape($dataFinal);
         }
         if ($cliente != null) {
-            $whereCliente = 'AND clientes_id = ' . $this->db->escape($cliente);
+            $whereCliente = 'AND os.clientes_id = ' . $this->db->escape($cliente);
         }
         if ($responsavel != null) {
-            $whereResponsavel = 'AND usuarios_id = ' . $this->db->escape($responsavel);
+            $whereResponsavel = 'AND os.usuarios_id = ' . $this->db->escape($responsavel);
         }
-        if ($status != null) {
-            $whereStatus = 'AND status = ' . $this->db->escape($status);
+        if ($status != null && $status !== '') {
+            $whereStatus = 'AND os.status = ' . $this->db->escape($status);
+        }
+        $temLegadoEntrega = $this->db->field_exists('entrega_legado', 'os');
+        $exprEntregue = $temLegadoEntrega
+            ? "((os.dataEntrega IS NOT NULL AND os.dataEntrega > '1000-01-01') OR os.entrega_legado = 1)"
+            : "(os.dataEntrega IS NOT NULL AND os.dataEntrega > '1000-01-01')";
+        if ($entrega === 'entregues') {
+            $whereEntrega = "AND {$exprEntregue}";
+        } elseif ($entrega === 'nao_entregues') {
+            $whereEntrega = "AND NOT {$exprEntregue}";
+        }
+        $exprLanc = "(EXISTS (SELECT 1 FROM lancamentos lf WHERE lf.idLancamentos = os.lancamento AND lf.tipo = 'receita')"
+            . " OR EXISTS (SELECT 1 FROM lancamentos lf2 WHERE lf2.tipo = 'receita' AND (lf2.descricao = CONCAT('Fatura de OS Nº: ', os.idOs) OR lf2.descricao = CONCAT('Fatura de OS Nº: ', os.idOs, ' ') OR lf2.descricao = CONCAT('Fatura de OS - #', os.idOs))))";
+        $exprFat = "(os.faturado = 1 AND {$exprLanc})";
+        if ($faturamento === 'faturados') {
+            $whereFaturamento = "AND {$exprFat}";
+        } elseif ($faturamento === 'sem_faturamento') {
+            $whereFaturamento = "AND NOT {$exprFat}";
         }
         $query = 'CREATE TEMPORARY TABLE IF NOT EXISTS total_produtos SELECT SUM(subTotal) as total_produto, os_id FROM produtos_os GROUP BY os_id; ';
         $this->db->query($query);
@@ -308,7 +327,7 @@ class Relatorios_model extends CI_Model
                    LEFT JOIN total_produtos ON total_produtos.os_id = os.idOs
                    LEFT JOIN total_servicos ON total_servicos.os_id = os.idOs
                    LEFT JOIN clientes ON os.clientes_id = clientes.idClientes
-                   WHERE idOs != 0 $whereData $whereCliente $whereResponsavel $whereStatus
+                   WHERE os.idOs != 0 $whereData $whereCliente $whereResponsavel $whereStatus $whereEntrega $whereFaturamento
                    ORDER BY os.dataInicial";
 
         $result = $this->db->query($query);

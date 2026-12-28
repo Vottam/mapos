@@ -10,8 +10,10 @@ class Mine extends CI_Controller
     {
         parent::__construct();
         $this->load->model('Conecte_model');
+        $this->load->library('Os_compromisso_service');
         $this->load->library('email');
         $this->load->helper('Security_helper');
+        $this->load->helper('os');
     }
 
     public function index()
@@ -782,7 +784,10 @@ class Mine extends CI_Controller
                 'dataInicial' => date('Y-m-d'),
                 'clientes_id' => $this->session->userdata('cliente_id'),
                 'usuarios_id' => $id,
-                'dataFinal' => date('Y-m-d'),
+                // §5/§7: o portal não fabrica mais um `dataFinal` arbitrário (= hoje).
+                // A coluna é projeção da promessa canônica, e o espelho do serviço é
+                // quem a escreve; deixar um valor fixo aqui criaria uma segunda data
+                // para o mesmo compromisso, anterior a qualquer validação de agenda.
                 'descricaoProduto' => $this->security->xss_clean($this->input->post('descricaoProduto')),
                 'defeito' => $this->security->xss_clean($this->input->post('defeito')),
                 'status' => 'Aberto',
@@ -791,7 +796,21 @@ class Mine extends CI_Controller
                 'garantia_modelo' => 'por_item',
             ];
 
-            if (is_numeric($id = $this->Conecte_model->add('os', $data, true))) {
+            $service = new Os_compromisso_service(['db' => $this->db]);
+            $prometidaRaw = $this->input->post('dataPrometida', true);
+            $prometida = osDataParaBanco($prometidaRaw);
+            if ($prometidaRaw !== null && trim((string) $prometidaRaw) !== '' && $prometida === null) {
+                $this->data['custom_error'] = '<div class="form_error"><p>Data prometida inválida. Use AAAA-MM-DD.</p></div>';
+                $criada = ['ok' => false, 'mensagem' => 'Data prometida inválida.'];
+            } else {
+                $prometida ??= ($service->sugerirData()['data'] ?? null);
+                $criada = $service->criarOsComCompromisso($data, [
+                    'data' => $prometida,
+                    'etapa' => 'diagnostico',
+                    'usuarios_id' => (int) $data['usuarios_id'],
+                ]);
+            }
+            if (($criada['ok'] ?? false) && is_numeric($id = $criada['os_id'] ?? null)) {
                 $responsavel = $this->usuarios_model->getById((int) $data['usuarios_id']);
                 $configRows = $this->db->get('configuracoes')->result();
                 $portalConfig = [];
@@ -819,7 +838,7 @@ class Mine extends CI_Controller
                 $this->session->set_flashdata('success', 'OS adicionada com sucesso!');
                 redirect('mine/detalhesOs/' . $id);
             } else {
-                $this->data['custom_error'] = '<div class="form_error"><p>Ocorreu um erro.</p></div>';
+                $this->data['custom_error'] = '<div class="form_error"><p>' . html_escape((string) ($criada['mensagem'] ?? 'Não foi possível reservar uma data prometida.')) . '</p></div>';
             }
         }
 

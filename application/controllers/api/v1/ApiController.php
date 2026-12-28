@@ -57,41 +57,9 @@ class ApiController extends REST_Controller
         $allOs = $this->mapos_model->calendario($start, $end, $status);
 
         $events = array_map(function ($os) {
-            switch ($os->status) {
-                case 'Aberto':
-                    $cor = '#00cd00';
-                    break;
-                case 'Negociação':
-                    $cor = '#AEB404';
-                    break;
-                case 'Em Andamento':
-                    $cor = '#436eee';
-                    break;
-                case 'Orçamento':
-                    $cor = '#CDB380';
-                    break;
-                case 'Cancelado':
-                    $cor = '#CD0000';
-                    break;
-                case 'Sem Conserto':
-                    $cor = '#f78da7';
-                    break;
-                case 'Finalizado':
-                    $cor = '#256';
-                    break;
-                case 'Faturado':
-                    $cor = '#B266FF';
-                    break;
-                case 'Entregue':
-                    $cor = '#17a2b8';
-                    break;
-                case 'Aguardando Peças':
-                    $cor = '#FF7F00';
-                    break;
-                default:
-                    $cor = '#E0E4CC';
-                    break;
-            }
+            $cor = osStatusCorCalendario($os->status);
+            $fin = $this->os_model->faturamentoRealDaOs($os);
+            $entrega = osSituacaoEntrega($os);
 
             return [
                 'title' => "OS: {$os->idOs}, Cliente: {$os->nomeCliente}",
@@ -105,12 +73,17 @@ class ApiController extends REST_Controller
                     'dataFinal' => '<b>Data Final:</b> ' . date('d/m/Y', strtotime($os->dataFinal)),
                     'garantia' => '<b>Garantia:</b> ' . $os->garantia . ' dias',
                     'status' => '<b>Status da OS:</b> ' . $os->status,
+                    'statusOperacional' => $os->status,
+                    'faturadoReal' => $fin['faturado_real'],
+                    'entregue' => $entrega['entregue'],
+                    'situacaoEntrega' => $entrega['tipo'],
+                    'dataEntrega' => $entrega['data'],
                     'description' => '<b>Descrição/Produto:</b> ' . strip_tags(html_entity_decode($os->descricaoProduto)),
                     'defeito' => '<b>Defeito:</b> ' . strip_tags(html_entity_decode($os->defeito)),
                     'observacoes' => '<b>Observações:</b> ' . strip_tags(html_entity_decode($os->observacoes)),
                     'total' => '<b>Valor Total:</b> R$ ' . number_format($os->totalProdutos + $os->totalServicos, 2, ',', '.'),
                     'desconto' => '<b>Desconto: </b>R$ ' . number_format($this->desconto(floatval($os->valorTotal), floatval($os->desconto), strval($os->tipo_desconto)), 2, ',', '.'),
-                    'valorFaturado' => '<b>Valor Faturado:</b> ' . ($os->faturado ? 'R$ ' . number_format($os->valorTotal - $this->desconto(floatval($os->valorTotal), floatval($os->desconto), strval($os->tipo_desconto)), 2, ',', '.') : 'PENDENTE'),
+                    'valorFaturado' => '<b>Valor Faturado:</b> ' . ($fin['faturado_real'] ? 'R$ ' . number_format((float) $fin['valor_faturado'], 2, ',', '.') : 'PENDENTE'),
                     'editar' => $this->os_model->isEditable($os->idOs),
                 ],
             ];

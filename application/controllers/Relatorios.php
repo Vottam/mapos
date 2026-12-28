@@ -48,6 +48,43 @@ class Relatorios extends MY_Controller
         return $this->layout();
     }
 
+    public function compromissos()
+    {
+        if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'rOs')) {
+            $this->session->set_flashdata('error', 'Você não tem permissão para consultar o relatório de compromissos.');
+            redirect(base_url());
+        }
+
+        $this->load->helper('url');
+        $this->load->library('Os_compromisso_service');
+        $this->load->model('Usuarios_model');
+
+        $deEntrada = trim((string) $this->input->get('de', true));
+        $ateEntrada = trim((string) $this->input->get('ate', true));
+        $responsavel = $this->input->get('usuarios_id', true);
+        $responsavel = is_numeric($responsavel) && (int) $responsavel > 0 ? (int) $responsavel : null;
+        $de = $deEntrada === '' ? null : $this->os_compromisso_service->normalizarData($deEntrada);
+        $ate = $ateEntrada === '' ? null : $this->os_compromisso_service->normalizarData($ateEntrada);
+        if (($deEntrada !== '' && $de === null) || ($ateEntrada !== '' && $ate === null) || ($de !== null && $ate !== null && $de > $ate)) {
+            $this->session->set_flashdata('error', 'Informe um período válido; a data inicial não pode ser posterior à data final.');
+            redirect(site_url('relatorios/compromissos'));
+            return;
+        }
+        $filtro = ['de' => $de, 'ate' => $ate, 'usuarios_id' => $responsavel];
+
+        $this->data['titulo'] = 'Compromissos, capacidade e qualidade';
+        $this->data['relatorio'] = $this->os_compromisso_service->relatorioGerencial($filtro);
+        $this->data['filtros'] = [
+            'de' => $this->data['relatorio']['periodo']['de'],
+            'ate' => $this->data['relatorio']['periodo']['ate'],
+            'usuarios_id' => $responsavel,
+        ];
+        $this->data['tecnicos'] = $this->Usuarios_model->listar(['situacao' => 'ativo'], 500, 0);
+        $this->data['view'] = 'relatorios/compromissos';
+
+        return $this->layout();
+    }
+
     public function clientesCustom()
     {
         if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'rCliente')) {
@@ -514,10 +551,12 @@ class Relatorios extends MY_Controller
         $cliente = $this->input->get('cliente');
         $responsavel = $this->input->get('responsavel');
         $status = $this->input->get('status');
+        $entrega = is_scalar($this->input->get('entrega')) ? trim((string) $this->input->get('entrega')) : null;
+        $faturamento = is_scalar($this->input->get('faturamento')) ? trim((string) $this->input->get('faturamento')) : null;
         $format = $this->input->get('format');
 
         $isXls = $format === 'xls';
-        $os = $this->Relatorios_model->osCustom($dataInicial, $dataFinal, $cliente, $responsavel, $status, $isXls);
+        $os = $this->Relatorios_model->osCustom($dataInicial, $dataFinal, $cliente, $responsavel, $status, $isXls, $entrega, $faturamento);
         $totalProdutos = 0;
         $totalServicos = 0;
         $totalDesconto = 0;

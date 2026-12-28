@@ -65,13 +65,17 @@ if ($pode['os']) {
         'icon' => 'file-text',
         'accent' => 'info',
         'href' => site_url('os') . listagemQuery(['status' => 'orcamento']),
-        'caption' => 'Em orçamento ou negociação',
+        // Semântica operacional aprovada (2026-12-24): "Orçamento" é a etapa em
+        // que a OS está em diagnóstico, composição e apresentação do orçamento.
+        // A redação anterior ("Em orçamento ou negociação") citava "negociação"
+        // como se ainda fosse um status operacional — ela não é mais.
+        'caption' => 'OS na etapa de orçamento',
     ]);
 }
 if ($pode['vendas']) {
     $kpis[] = component('kpi-card', [
         'label' => 'Vendas em aberto',
-        'value' => painelSomar($vendas_por_status, PAINEL_VENDAS_ABERTAS),
+        'value' => painelSomar($vendas_por_status, painelStatusVendasEmAberto((array) $vendas_por_status)),
         'icon' => 'shopping-cart',
         'accent' => 'success',
         'href' => site_url('vendas') . listagemQuery(['status' => 'abertas']),
@@ -96,6 +100,9 @@ if ($pode['balanco']) {
 }
 if ($pode['os']) {
     $dadosDoModulo['os'] = $os_grafico;
+    if (! empty($qualidade)) {
+        $dadosDoModulo['qualidade'] = $qualidade;
+    }
 }
 
 $radarSerie = is_array($radar ?? null) ? ($radar['serie'] ?? []) : [];
@@ -149,7 +156,13 @@ $radarMes = $radar_mes ?? date('Y-m');
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                     <div>
                         <h2 id="titulo-agenda" class="text-heading-sm text-text">Agenda de entregas</h2>
-                        <p class="text-caption text-muted">OS pela data final. Clique numa OS para ver os detalhes.</p>
+                        <p class="text-caption text-muted">OS pela data prometida. Clique numa OS para ver os detalhes.</p>
+                        <?php if (! empty($agenda_hoje['ok'])) { ?>
+                            <?php $resumo = $agenda_hoje; ?>
+                            <p class="mt-1 text-caption text-muted" role="status">
+                                <?= painelResumoAgendaHtml($resumo) ?>
+                            </p>
+                        <?php } ?>
                     </div>
                     <div class="sm:w-56">
                         <?= component('select', [
@@ -157,7 +170,7 @@ $radarMes = $radar_mes ?? date('Y-m');
                             'id' => 'agenda-status',
                             'label' => 'Status',
                             'placeholder' => 'Todos os status',
-                            'options' => array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STATUS_VARIANTES)),
+                            'options' => osStatusOperacionaisOpcoes(),
                             'attrs' => ['data-agenda-status' => true],
                         ]) ?>
                     </div>
@@ -190,6 +203,93 @@ $radarMes = $radar_mes ?? date('Y-m');
                 <?php } ?>
             </section>
         </div>
+    <?php } ?>
+
+    <?php if (! empty($qualidade)) { ?>
+    <section class="<?= e($caixa) ?> min-w-0" aria-labelledby="titulo-qualidade">
+        <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+            <div>
+                <h2 id="titulo-qualidade" class="text-heading-sm text-text">Radar de Qualidade</h2>
+                <p class="text-caption text-muted">
+                    Pontualidade técnica e confiabilidade no atendimento, calculadas dos compromissos registrados.
+                    <?= e($qualidade['rotulo_amostra']) ?><?= ! empty($qualidade['periodo']['de']) ? ' · ' . e(dataBr($qualidade['periodo']['de'])) . ' a ' . e(dataBr($qualidade['periodo']['ate'])) : '' ?><?= ! empty($qualidade_responsavel) ? ' · responsável filtrado' : '' ?>
+                </p>
+            </div>
+            <?php
+            // HOM-13: com 1+ avaliável o percentual real aparece; abaixo do mínimo o
+            // que muda é o AVISO de amostra reduzida, nunca a ocultação do número.
+            // Sem nenhum avaliável continua "Sem dados suficientes" (nem 0% nem 100%).
+            $chipQualidade = ($qualidade['sem_dados'] ?? false)
+                ? ['rotulo' => 'Sem dados suficientes', 'classe' => 'bg-neutral-soft text-neutral-ink']
+                : (($qualidade['amostra_reduzida'] ?? false)
+                    ? ['rotulo' => 'Amostra reduzida', 'classe' => 'bg-warning-soft text-warning-ink']
+                    : ['rotulo' => 'Amostra avaliável', 'classe' => 'bg-success-soft text-success-ink']);
+            ?>
+            <span class="rounded-full px-2 py-1 text-caption font-medium <?= e($chipQualidade['classe']) ?>">
+                <?= e($chipQualidade['rotulo']) ?>
+            </span>
+        </div>
+        <div class="grid gap-4 lg:grid-cols-2">
+            <?php foreach (['pontualidade' => 'Pontualidade técnica', 'confiabilidade' => 'Confiabilidade no atendimento'] as $chave => $titulo): ?>
+                <?php $ind = $qualidade[$chave]; ?>
+                <div class="min-w-0 rounded-lg border border-border bg-surface-subtle p-4">
+                    <h3 class="text-caption font-medium text-muted"><?= e($titulo) ?></h3>
+                    <div class="relative mx-auto mt-2 h-64 w-full max-w-72">
+                        <canvas data-grafico="qualidade" data-qualidade="<?= e($chave) ?>" role="img"
+                            aria-label="<?= e($titulo) ?>: <?= e($ind['valorTexto']) ?>, <?= e((string) $ind['numerador']) ?> de <?= e((string) $ind['denominador']) ?> compromissos"></canvas>
+                        <span class="pointer-events-none absolute inset-0 flex flex-col items-center justify-end pb-2" aria-hidden="true">
+                            <?php // HOM-13: sem dados, o rótulo longo sai do corpo do arco (tipografia
+                            // menor) para não competir com o medidor; o número real mantém o destaque. ?>
+                            <span class="<?= ($qualidade['sem_dados'] ?? false) ? 'text-body-md text-center max-w-56 font-semibold' : 'text-heading-lg font-semibold' ?> <?= e($contagemAbaCor[$ind['variante']] ?? $contagemAbaCor['neutral']) ?>"><?= e($ind['valorTexto']) ?></span>
+                            <span class="text-caption text-muted"><?= e((string) $ind['numerador']) ?> / <?= e((string) $ind['denominador']) ?></span>
+                        </span>
+                    </div>
+                    <p class="mt-2 text-caption text-muted"><?= e($ind['formula']) ?></p>
+                    <?php if (! ($qualidade['sem_dados'] ?? false)) { ?>
+                        <p class="mt-1 text-caption <?= ($ind['amostra_reduzida'] ?? false) ? 'text-warning-ink' : 'text-muted' ?>">
+                            <?= (int) $ind['denominador'] ?> compromisso(s) avaliável(is)<?= ($ind['amostra_reduzida'] ?? false) ? ' · amostra reduzida, leia com prudência' : '' ?>
+                        </p>
+                    <?php } else { ?>
+                        <p class="mt-1 text-caption text-muted">Nenhum compromisso avaliável no período: nenhum percentual é publicado.</p>
+                    <?php } ?>
+                    <?php if ($ind['meta'] !== null) { ?>
+                        <p class="text-caption text-muted">Meta: <?= e(number_format($ind['meta'], 0, ',', '.')) ?>%</p>
+                    <?php } ?>
+                </div>
+            <?php endforeach; ?>
+        </div>
+        <?php if ($qualidade['distribuicao'] !== []) { ?>
+            <div class="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <?php foreach ($qualidade['distribuicao'] as $fatia) { ?>
+                    <div class="rounded-md border border-border bg-surface p-2">
+                        <p class="text-caption text-muted"><?= e($fatia['rotulo']) ?></p>
+                        <p class="text-body-md font-semibold tabular-nums text-text"><?= e((string) $fatia['total']) ?></p>
+                    </div>
+                <?php } ?>
+            </div>
+        <?php } ?>
+        <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-caption text-muted">
+            <?php if ($qualidade['antecipacao_media'] !== null) { ?>
+                <div><dt class="inline">Antecipação média</dt><dd class="inline font-medium text-text"> <?= e((string) $qualidade['antecipacao_media']) ?> dia(s) úteis</dd></div>
+            <?php } ?>
+            <?php if ($qualidade['atraso_medio'] !== null) { ?>
+                <div><dt class="inline">Atraso médio</dt><dd class="inline font-medium text-text"> <?= e((string) $qualidade['atraso_medio']) ?> dia(s) úteis</dd></div>
+            <?php } ?>
+            <div><dt class="inline">Urgências</dt><dd class="inline font-medium text-text"> <?= e((string) $qualidade['urgentes']) ?></dd></div>
+            <?php foreach ((array) $qualidade['excluidos'] as $motivo => $total) { if ((int) $total > 0) { ?>
+                <div><dt class="inline"><?= e(str_replace('_', ' ', (string) $motivo)) ?></dt><dd class="inline font-medium text-text"> <?= e((string) $total) ?> fora da amostra</dd></div>
+            <?php } } ?>
+        </dl>
+        <table class="sr-only">
+            <caption>Radar de Qualidade por indicador</caption>
+            <thead><tr><th scope="col">Indicador</th><th scope="col">Numerador</th><th scope="col">Denominador</th><th scope="col">Percentual</th></tr></thead>
+            <tbody>
+                <?php foreach (['pontualidade' => 'Pontualidade técnica', 'confiabilidade' => 'Confiabilidade no atendimento'] as $chave => $titulo) { ?>
+                    <tr><td><?= e($titulo) ?></td><td><?= e((string) $qualidade[$chave]['numerador']) ?></td><td><?= e((string) $qualidade[$chave]['denominador']) ?></td><td><?= e($qualidade[$chave]['valorTexto']) ?></td></tr>
+                <?php } ?>
+            </tbody>
+        </table>
+    </section>
     <?php } ?>
 
     <?php if (! empty($radar ?? null)) { ?>
@@ -373,7 +473,7 @@ $radarMes = $radar_mes ?? date('Y-m');
                     <?= component('button', ['label' => 'Ver todas', 'variant' => 'ghost', 'size' => 'sm', 'href' => site_url('vendas')]) ?>
                 </div>
                 <div role="tablist" aria-label="Status das vendas" data-painel-abas="vendas" data-painel-url="<?= e(site_url('mapos/painelVendas')) ?>" class="mt-3 flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-border)] [scrollbar-width:none]">
-                    <?php foreach (painelStatusAbas(painelAbasStatus(PAINEL_VENDAS_ABAS), $vendas_por_status, $vendas_status_ativo) as $aba) { ?>
+                    <?php foreach (painelStatusAbas(painelAbasVendas((array) $vendas_por_status), $vendas_por_status, $vendas_status_ativo) as $aba) { ?>
                         <button type="button" role="tab" id="aba-vendas-<?= e(md5($aba['status'])) ?>" aria-selected="<?= $aba['active'] ? 'true' : 'false' ?>" aria-controls="painel-lista-vendas" tabindex="<?= $aba['active'] ? '0' : '-1' ?>" data-painel-aba data-status="<?= e($aba['status']) ?>" class="relative inline-flex items-center gap-2 whitespace-nowrap rounded-t-md px-3.5 py-3 text-[0.9375rem] leading-tight font-medium text-muted hover:text-text aria-selected:font-semibold aria-selected:text-text after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-transparent aria-selected:after:bg-primary focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-ring">
                             <?= e($aba['status']) ?><span class="<?= e($contagemAbaClasse($aba['variante'])) ?>"><?= e((string) $aba['count']) ?></span>
                         </button>
@@ -453,12 +553,19 @@ $radarMes = $radar_mes ?? date('Y-m');
         // mostra o da OS clicada.
         'body' => [
             new HtmlSeguro('<div class="flex flex-col gap-3"><div>'),
+            // HOM-12: a janela de detalhes da agenda declara a urgência em texto com a
+            // identidade magenta, preenchida pelo módulo quando o evento é urgente.
+            new HtmlSeguro('<span hidden class="inline-flex items-center gap-1 rounded-full bg-urgencia-soft px-2 py-0.5 text-caption font-semibold text-urgencia-ink" data-agenda-urgencia>'
+                . '<svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true" class="shrink-0"><use href="'
+                . e(iconeSpriteHref('zap'))
+                . '"></use></svg>URGENTE</span>'),
             array_map(static fn ($status) => component('pill-status', osStatusPill($status) + ['attrs' => ['data-agenda-pill' => $status, 'hidden' => true]]), array_keys(OS_STATUS_VARIANTES)),
             new HtmlSeguro('</div>'
             . '<dl class="grid gap-3 sm:grid-cols-2">'
             . '<div class="sm:col-span-2"><dt class="text-caption text-muted">Cliente</dt><dd class="text-body-md [overflow-wrap:anywhere] text-text" data-agenda-campo="cliente"></dd></div>'
             . '<div><dt class="text-caption text-muted">Entrada</dt><dd class="text-body-md tabular-nums text-text" data-agenda-campo="dataInicial"></dd></div>'
             . '<div><dt class="text-caption text-muted">Entrega</dt><dd class="text-body-md tabular-nums text-text" data-agenda-campo="dataFinal"></dd></div>'
+            . '<div class="sm:col-span-2"><dt class="text-caption text-muted">Compromisso de prazo</dt><dd class="text-body-md text-text" data-agenda-campo="prazo"></dd></div>'
             . '<div class="sm:col-span-2"><dt class="text-caption text-muted">Equipamento</dt><dd class="text-body-md [overflow-wrap:anywhere] text-text" data-agenda-campo="equipamento"></dd></div>'
             . '<div><dt class="text-caption text-muted">Total</dt><dd class="text-body-md tabular-nums text-text" data-agenda-campo="total"></dd></div>'
             . '<div><dt class="text-caption text-muted">Faturada</dt><dd class="text-body-md text-text" data-agenda-campo="faturado"></dd></div>'

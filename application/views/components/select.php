@@ -5,6 +5,10 @@
  * @var string                 $name
  * @var string                 $label
  * @var array                  $options     ['valor' => 'Texto'] ou [['value' => ..., 'label' => ..., 'disabled' => bool], ...]
+ *                                          Uma entrada de grupo vira <optgroup>:
+ *                                          ['label' => 'Rótulo do grupo', 'options' => [...]]
+ *                                          — usada pelos 7 status operacionais da OS, separados
+ *                                          em etapa inicial, intermediária e final.
  * @var string|int|array|null  $selected    Valor selecionado; array quando multiple
  * @var string|null            $placeholder Primeira opção, vazia (ex. "Selecione...")
  * @var bool                   $multiple
@@ -29,6 +33,21 @@ $selecionados = array_map('strval', is_array($selected) ? $selected : ($selected
 
 $opcoes = [];
 foreach ($options as $chave => $opcao) {
+    if (is_array($opcao) && array_key_exists('options', $opcao) && is_array($opcao['options'])) {
+        $filhas = [];
+        foreach ($opcao['options'] as $chaveFilha => $filha) {
+            if (is_array($filha)) {
+                if (! array_key_exists('value', $filha) || ! array_key_exists('label', $filha)) {
+                    throw new InvalidArgumentException('Cada opção de um optgroup de select precisa de value e label.');
+                }
+                $filhas[] = ['value' => (string) $filha['value'], 'label' => $filha['label'], 'disabled' => ! empty($filha['disabled'])];
+            } else {
+                $filhas[] = ['value' => (string) $chaveFilha, 'label' => $filha, 'disabled' => false];
+            }
+        }
+        $opcoes[] = ['grupo' => (string) ($opcao['label'] ?? ''), 'opcoes' => $filhas];
+        continue;
+    }
     if (is_array($opcao)) {
         if (! array_key_exists('value', $opcao) || ! array_key_exists('label', $opcao)) {
             throw new InvalidArgumentException('Cada opção de select em formato de lista precisa de value e label.');
@@ -38,6 +57,15 @@ foreach ($options as $chave => $opcao) {
         $opcoes[] = ['value' => (string) $chave, 'label' => $opcao, 'disabled' => false];
     }
 }
+
+/** Renderiza um <option> já normalizado. */
+$renderOpcao = static function (array $opcao) use ($selecionados): void {
+    ?><option<?= componenteAtributos([
+        'value' => $opcao['value'],
+        'selected' => in_array($opcao['value'], $selecionados, true),
+        'disabled' => $opcao['disabled'],
+    ]) ?>><?= e($opcao['label']) ?></option><?php
+};
 
 $atributos = [
     'id' => $id,
@@ -72,11 +100,11 @@ $atributos = [
                 <option value=""<?= componenteAtributos(['selected' => $selecionados === []]) ?>><?= e($placeholder) ?></option>
             <?php } ?>
             <?php foreach ($opcoes as $opcao) { ?>
-                <option<?= componenteAtributos([
-                    'value' => $opcao['value'],
-                    'selected' => in_array($opcao['value'], $selecionados, true),
-                    'disabled' => $opcao['disabled'],
-                ]) ?>><?= e($opcao['label']) ?></option>
+                <?php if (isset($opcao['grupo'])) { ?>
+                    <optgroup label="<?= e($opcao['grupo']) ?>">
+                        <?php foreach ($opcao['opcoes'] as $filha) { $renderOpcao($filha); } ?>
+                    </optgroup>
+                <?php } else { $renderOpcao($opcao); } ?>
             <?php } ?>
         </select>
         <?php if (! $multiple) { ?><?= icon('chevron-down', ['class' => 'pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted']) ?><?php } ?>

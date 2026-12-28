@@ -204,6 +204,18 @@ class Produtos extends MY_Controller
         return $this->layout();
     }
 
+    /**
+     * HOM-17 — ficha do produto na v5.
+     *
+     * Causa raiz do defeito: o controller seguia apontando para a view LEGADA
+     * (`produtos/visualizarProduto.php`, Bootstrap 2). Sem o CSS da v4 no shell v5,
+     * a classe `collapse` passou a ser resolvida pelo Tailwind como
+     * `visibility: collapse`, e o bloco inteiro de dados ficava INVISÍVEL — a página
+     * mostrava só menu, cabeçalho, breadcrumb, o título "Dados do Produto" e o
+     * rodapé. A ficha moderna já existia no repositório (commit oficial
+     * 4e890792, "produtos migrados para os componentes da v5") mas nunca foi ligada
+     * ao controller pelo fork. Ligar é a correção; reescrever a tela, não.
+     */
     public function visualizar()
     {
         if (! $this->uri->segment(3) || ! is_numeric($this->uri->segment(3))) {
@@ -216,14 +228,24 @@ class Produtos extends MY_Controller
             redirect(base_url());
         }
 
-        $this->data['result'] = $this->produtos_model->getById($this->uri->segment(3));
+        $produto = $this->produtos_model->getById((int) $this->uri->segment(3));
 
-        if ($this->data['result'] == null) {
+        if ($produto == null) {
             $this->session->set_flashdata('error', 'Produto não encontrado.');
-            redirect(site_url('produtos/editar/') . $this->input->post('idProdutos'));
+            redirect(site_url('produtos'));
         }
 
-        $this->data['view'] = 'produtos/visualizarProduto';
+        $this->data['produto'] = $produto;
+        $this->data['pode'] = [
+            'editar' => $this->permite('eProduto'),
+            'excluir' => $this->permite('dProduto'),
+        ];
+
+        if ($this->data['pode']['editar']) {
+            $this->data['topbar_acao'] = ['label' => 'Editar produto', 'icon' => 'pencil', 'href' => site_url('produtos/editar/' . (int) $produto->idProdutos)];
+        }
+
+        $this->data['view'] = 'produtos/visualizar';
 
         return $this->layout();
     }
@@ -278,6 +300,18 @@ class Produtos extends MY_Controller
         redirect(site_url('produtos/gerenciar/'));
     }
 
+    /**
+     * HOM-17 — entrada/retirada de estoque pela ficha e pela listagem.
+     *
+     * O contrato da v5 é `quantidade` SOMADA no banco (`updateEstoque`:
+     * estoque = estoque ± ?). O runtime antigo lia `estoque` + `estoqueAtual`
+     * vindos do navegador: a listagem moderna nunca enviou esses campos, então a
+     * soma produzía `null + null` e gravava estoque zerado no produto. Corrigido
+     * para a fonte canônica (o banco), com o valor vindo só como delta.
+     * Compatibilidade: `estoque`/`estoqueAtual` continuam aceitos quando o
+     * formulário antigo os envia, mas o delta passa a ser sempre `quantidade`
+     * (ou a diferença explícita), nunca o valor absoluto do navegador.
+     */
     public function atualizar_estoque()
     {
         if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eProduto')) {
@@ -285,23 +319,34 @@ class Produtos extends MY_Controller
             redirect(base_url());
         }
 
-        $idProduto = $this->input->post('id');
-        $novoEstoque = $this->input->post('estoque');
-        $estoqueAtual = $this->input->post('estoqueAtual');
-
-        $estoque = $estoqueAtual + $novoEstoque;
-
-        $data = [
-            'estoque' => $estoque,
-        ];
-
-        if ($this->produtos_model->edit('produtos', $data, 'idProdutos', $idProduto) == true) {
-            $this->session->set_flashdata('success', 'Estoque de Produto atualizado com sucesso!');
-            log_info('Atualizou estoque de um produto. ID: ' . $idProduto);
-            redirect(site_url('produtos/visualizar/') . $idProduto);
-        } else {
-            $this->data['custom_error'] = '<div class="alert">Ocorreu um erro.</div>';
+        $produto = $this->produtos_model->getById((int) $this->input->post('id'));
+        if (! $produto) {
+            $this->session->set_flashdata('error', 'Produto não encontrado.');
+            redirect(site_url('produtos'));
         }
+
+        $quantidade = filter_var($this->input->post('quantidade'), FILTER_VALIDATE_INT);
+
+        // Da listagem, volta para ela com os mesmos filtros (vêm na query string).
+        $destino = $this->input->post('voltar') === 'lista'
+            ? site_url('produtos') . listagemQuery(listagemFiltros(self::FILTROS, $this->input->get()))
+            : site_url('produtos/visualizar/' . (int) $produto->idProdutos);
+
+        if ($quantidade === false || $quantidade === 0 || abs($quantidade) > 1000000) {
+            $this->session->set_flashdata('error', 'Informe uma quantidade inteira diferente de zero (negativa para retirar).');
+            redirect($destino);
+        }
+
+        if ((int) $produto->estoque + $quantidade < 0) {
+            $this->session->set_flashdata('error', 'O estoque não pode ficar negativo: há ' . (int) $produto->estoque . ' em estoque.');
+            redirect($destino);
+        }
+
+        $this->produtos_model->updateEstoque((int) $produto->idProdutos, abs($quantidade), $quantidade > 0 ? '+' : '-');
+        log_info('Atualizou estoque de um produto. ID: ' . (int) $produto->idProdutos . ' (' . sprintf('%+d', $quantidade) . ')');
+
+        $this->session->set_flashdata('success', 'Estoque atualizado: ' . sprintf('%+d', $quantidade) . ' (agora ' . ((int) $produto->estoque + $quantidade) . ').');
+        redirect($destino);
     }
 
     public function validar_garantia_dias($dias): bool

@@ -14,10 +14,10 @@
 // As bibliotecas saem de assets/vendor e só são carregadas quando a tela tem
 // gráfico ou agenda (o usuário pode não ter permissão para nenhum).
 
-import { lerJson } from '../../lib/dados.js?v=fix-sidebar-install-final-20261031';
-import { ErroHttp, get as getPadrao } from '../../lib/http.js?v=fix-sidebar-install-final-20261031';
-import { carregarScript } from '../../lib/script.js?v=fix-sidebar-install-final-20261031';
-import { mostrarToast } from '../../lib/toast.js?v=fix-sidebar-install-final-20261031';
+import { lerJson } from '../../lib/dados.js?v=mapos-534-customer-column-width-20261227-r1';
+import { ErroHttp, get as getPadrao } from '../../lib/http.js?v=mapos-534-customer-column-width-20261227-r1';
+import { carregarScript } from '../../lib/script.js?v=mapos-534-customer-column-width-20261227-r1';
+import { mostrarToast } from '../../lib/toast.js?v=mapos-534-customer-column-width-20261227-r1';
 
 const VENDOR = new URL('../../../vendor/', import.meta.url);
 
@@ -141,6 +141,51 @@ export function configuracaoOs(fatias, corDaVariante, cores) {
     };
 }
 
+/**
+ * Medidor semicircular do Radar de Qualidade (Chart.js 4, sem nova dependência).
+ *
+ * Recebe o indicador já calculado no servidor (numerador/denominador/percentual)
+ * e devolve a configuração. Com amostra insuficiente (`percentual === null`) não
+ * desenha percentual nenhum: a tela mostra o texto "Sem dados suficientes", nunca
+ * um 100% fictício.
+ *
+ * @param {{rotulo?: string, percentual?: number|null, numerador?: number,
+ *          denominador?: number, variante?: string, meta?: number|null}} indicador
+ */
+export function configuracaoQualidade(indicador, corDaVariante, cores) {
+    const bruto = indicador?.percentual;
+    // `Number(null)` é 0: sem esta checagem, "sem dados" viraria um medidor de 0%
+    // com tooltip, exatamente o caso que a especificação proíbe inventar.
+    const percentual = typeof bruto === 'number' || (typeof bruto === 'string' && bruto.trim() !== '')
+        ? Number(bruto)
+        : Number.NaN;
+    const valido = Number.isFinite(percentual) && percentual >= 0 && percentual <= 100;
+    const mostrado = valido ? Math.min(100, percentual) : 0;
+
+    return {
+        type: 'doughnut',
+        data: {
+            labels: [indicador?.rotulo ?? 'Qualidade', 'Restante'],
+            datasets: [{
+                data: [mostrado, 100 - mostrado],
+                backgroundColor: [corDaVariante(valido ? (indicador?.variante || 'neutral') : 'neutral'), cores.trilho],
+                borderColor: cores.fundo,
+                borderWidth: 2,
+            }],
+        },
+        options: {
+            maintainAspectRatio: false,
+            rotation: -90,
+            circumference: 180,
+            cutout: '70%',
+            plugins: {
+                legend: { display: false },
+                tooltip: { enabled: valido },
+            },
+        },
+    };
+}
+
 async function iniciarGraficos(raiz, dados, doc) {
     const telas = [...raiz.querySelectorAll('[data-grafico]')];
     if (telas.length === 0 || !dados) {
@@ -160,6 +205,9 @@ async function iniciarGraficos(raiz, dados, doc) {
             texto: cor('muted'),
             grade: cor('border'),
             fundo: cor('surface'),
+            // token real do CSS servido: --color-border-subtle não existe e
+            // deixava a trilha do medidor invisível (verificado no STAGING)
+            trilho: cor('border'),
             // Séries financeiras detalhadas MasterTrend, preservadas no upgrade.
             receitaBruta: 'rgba(255, 206, 86, 0.5)',
             receitaLiquida: 'rgba(75, 192, 192, 0.5)',
@@ -180,6 +228,9 @@ async function iniciarGraficos(raiz, dados, doc) {
                 graficos.push(new Chart(tela, configuracaoBalanco(dados.balanco, cores)));
             } else if (tela.dataset.grafico === 'os' && dados.os) {
                 graficos.push(new Chart(tela, configuracaoOs(dados.os, cor, cores)));
+            } else if (tela.dataset.grafico === 'qualidade' && dados.qualidade) {
+                const chave = tela.dataset.qualidade === 'confiabilidade' ? 'confiabilidade' : 'pontualidade';
+                graficos.push(new Chart(tela, configuracaoQualidade(dados.qualidade[chave], cor, cores)));
             }
         }
     };
@@ -187,6 +238,54 @@ async function iniciarGraficos(raiz, dados, doc) {
     desenhar();
     // O modo claro/escuro troca a classe "dark" do <html>.
     new MutationObserver(desenhar).observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] });
+}
+
+/**
+ * HOM-12/HOM-15 — classes de cor de um evento da agenda.
+ *
+ * Urgência vence a cor de fundo do status (era exatamente isso que fazia a OS 1296/1302
+ * aparecer verde: a cor vinha só do status). Para o status não se perder, ele sai como
+ * classe espelho `evento-status-*`, que o CSS servido pinta na BORDA do evento — assim
+ * urgente + faturado continua mostrando as duas coisas, e as cores de status existentes
+ * permanecem intactas quando não há urgência.
+ */
+export function classNamesDoEvento(evento) {
+    const props = (evento && evento.extendedProps) || {};
+    const statusVariante = props.variante && props.variante !== 'urgencia' ? props.variante : 'neutral';
+    if (props.urgente || props.variante === 'urgencia') {
+        const classes = ['evento-urgencia', 'fc-list-event-urgencia'];
+        if (statusVariante !== 'neutral') {
+            classes.push(`evento-status-${statusVariante}`);
+        }
+        return classes;
+    }
+
+    return [`evento-${statusVariante}`];
+}
+
+/**
+ * HOM-12: dias que têm OS urgente no lote de eventos já carregado. O calendário
+ * marca o cabeçalho da célula a partir daqui, porque o `dayCellClassNames` roda antes
+ * de o popover existir e a urgência precisa aparecer mesmo quando o evento some atrás
+ * de "+2 mais". É derivado da resposta do servidor, nunca de estado global de tela.
+ */
+export function criarRegistroDeUrgencias() {
+    const dias = new Set();
+
+    return {
+        atualizar(eventos) {
+            dias.clear();
+            for (const evento of Array.isArray(eventos) ? eventos : []) {
+                const props = evento?.extendedProps || {};
+                if (props.urgente === true && typeof evento.start === 'string') {
+                    dias.add(evento.start.slice(0, 10));
+                }
+            }
+            return dias;
+        },
+        tem: (iso) => dias.has(iso),
+        dias,
+    };
 }
 
 function abrirOs(modal, evento) {
@@ -200,6 +299,13 @@ function abrirOs(modal, evento) {
 
     for (const pill of modal.querySelectorAll('[data-agenda-pill]')) {
         pill.hidden = pill.dataset.agendaPill !== dados.status;
+    }
+
+    // HOM-12: a urgência aparece na janela de detalhes como texto próprio, não só como
+    // cor do evento. `dados.urgente` vem do feed do servidor (compromisso ou os.urgente).
+    const marcadorUrgencia = modal.querySelector('[data-agenda-urgencia]');
+    if (marcadorUrgencia) {
+        marcadorUrgencia.hidden = dados.urgente !== true && dados.compromisso?.urgente !== true;
     }
 
     for (const link of modal.querySelectorAll('[data-agenda-link]')) {
@@ -218,6 +324,7 @@ async function iniciarAgenda(raiz, { doc, get }) {
     if (!alvo) {
         return;
     }
+    const urgencias = criarRegistroDeUrgencias();
 
     await carregarScript(new URL('fullcalendar/fullcalendar.global.min.js', VENDOR).href, doc);
     await carregarScript(new URL('fullcalendar/locales/pt-br.global.min.js', VENDOR).href, doc);
@@ -237,10 +344,21 @@ async function iniciarAgenda(raiz, { doc, get }) {
         height: 'auto',
         dayMaxEvents: 3,
         displayEventTime: false,
-        eventClassNames: (info) => [`evento-${info.event.extendedProps.variante || 'neutral'}`],
+        // HOM-12/HOM-15: urgência tem cor própria (rosa/magenta) em qualquer status e
+        // em qualquer visão (monthly grid, list, popover de "+n"). O status continua
+        // distinguível pela classe espelho; atraso continua vindo no texto do título,
+        // então urgente + atrasado permanece visível nos dois canais.
+        eventClassNames: (info) => classNamesDoEvento(info.event),
+        // Dia com OS urgente recebe marcador no cabeçalho da célula: a urgência precisa
+        // ser localizada antes de abrir o dia, inclusive quando o popover esconde o
+        // evento atrás de "+2 mais".
+        dayCellClassNames: (info) => (urgencias.tem(dataIso(info.date)) ? ['fc-daygrid-day-urgencia'] : []),
         events: (periodo, sucesso, falha) => {
             get(urlDaAgenda(alvo.dataset.agenda, periodo.start, periodo.end, filtro?.value ?? ''))
-                .then((eventos) => sucesso(Array.isArray(eventos) ? eventos : []))
+                .then((eventos) => {
+                    urgencias.atualizar(eventos);
+                    sucesso(Array.isArray(eventos) ? eventos : []);
+                })
                 .catch((erro) => {
                     mostrarToast({
                         mensagem: erro instanceof ErroHttp && erro.status === 403

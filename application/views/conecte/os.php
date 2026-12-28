@@ -30,7 +30,7 @@ if (!$results) {
                             <th>Nº</th>
                             <th>Responsável</th>
                             <th>Data Inicial</th>
-                            <th>Data Final</th>
+                            <th>Data prometida</th>
                             <th>Venc. Garantia</th>
                             <th>Status</th>
                             <th></th>
@@ -70,7 +70,7 @@ if (!$results) {
                             <th>Nº</th>
                             <th>Responsável</th>
                             <th>Data Inicial</th>
-                            <th>Data Final</th>
+                            <th>Data prometida</th>
                             <th>Venc. Garantia</th>
                             <th>Status</th>
                             <th></th>
@@ -122,7 +122,7 @@ if (!$results) {
                             
         $vencGarantia = '';
         if ($r->garantia && is_numeric($r->garantia)) {
-            $garantiaAte = osVencimentoGarantia($r->dataFinal, $r->garantia, $r->status, $r->dataEntrega ?? null);
+            $garantiaAte = osVencimentoGarantia($r->dataFinal, $r->garantia, $r->status, $r->dataEntrega ?? null, $r->status_legado_original ?? null);
             $vencGarantia = $garantiaAte ? date('d/m/Y', strtotime($garantiaAte)) : '';
         }
         $corGarantia = '';

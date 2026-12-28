@@ -29,6 +29,9 @@ class MY_Controller extends CI_Controller
         $this->exigirBancoAtualizado();
         $this->exigirDoisFatores();
         $this->load_configuration();
+        // Fuso operacional antes de qualquer exibição de data: a mesma request que
+        // abre o calendário tem de numerar o dia no fuso da oficina.
+        $this->aplicarFusoOperacional();
         $this->verificarPermissaoDaRota();
     }
 
@@ -323,6 +326,28 @@ class MY_Controller extends CI_Controller
     protected function encerrar()
     {
         exit;
+    }
+
+    /**
+     * Aplica o fuso operacional configurado antes de qualquer cálculo de dia.
+     * Fonte: `configuracoes`, já lida em memória por load_configuration() — nunca
+     * get_config(). Valor inválido é ignorado e o default America/Sao_Paulo
+     * permanece: uma exceção em DateTimeZone estouraria a request inteira (painel,
+     * OS, calendário), não só a tela de configurações.
+     */
+    private function aplicarFusoOperacional(): void
+    {
+        if (! class_exists('Os_compromisso_prazo', false)) {
+            $arquivo = APPPATH . 'libraries/Os_compromisso_prazo.php';
+            if (is_file($arquivo)) {
+                require_once $arquivo;
+            }
+        }
+        if (! class_exists('Os_compromisso_prazo', false)) {
+            return;
+        }
+        $fuso = (string) ($this->data['configuration']['os_calendario_fuso'] ?? '');
+        Os_compromisso_prazo::definirFuso($fuso);
     }
 
     private function load_configuration()

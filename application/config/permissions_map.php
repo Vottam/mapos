@@ -131,6 +131,11 @@ $config['permissions_map'] = [
         'pesquisar' => '*',
         'buscaRapida' => '*',
         'calendario' => 'vOs',
+        'compromissoDisponibilidade' => 'vOs',
+        'calendarioDisponibilidade' => 'vOs',
+        'agendaCompromissos' => 'vOs',
+        'calendarioOperacional' => 'cSistema',
+        'calendarioOperacionalAcao' => 'cSistema',
         'painelOs' => 'vOs',
         'painelVendas' => 'vVenda',
         'painelGraficoOs' => 'vOs',
@@ -175,6 +180,22 @@ $config['permissions_map'] = [
         'excluirAnexo' => 'eOs',
         'adicionarDesconto' => 'eOs',
         'faturar' => 'eOs',
+        'confirmarEntrega' => 'eOs',
+        'corrigirEntregaLegada' => 'eOs',
+        'renegociarPrazo' => 'eOs',
+        'corrigirCompromisso' => 'eOs',
+        'registrarTentativaContato' => 'eOs',
+        // HOM-16-R1 §6: registrar a resposta do cliente depois, sem mudar prazo —
+        // mesma capacidade de edição da OS, porque escreve só na trilha.
+        'confirmarNegociacao' => 'eOs',
+        // HOM-20/21/22: consultar a negociação é leitura da OS; atualizá-la escreve só
+        // na trilha daquela negociação (nunca em prazo, vaga ou agenda), então a
+        // capacidade é a mesma já homologada para as demais ações de compromisso.
+        'negociacao' => 'vOs',
+        'atualizarNegociacao' => 'eOs',
+        // HOM-16 §6: ocorrência do atendimento — mesma capacidade de edição da OS,
+        // porque escreve apenas na trilha de histórico do compromisso.
+        'registrarOcorrecao' => 'eOs',
         'adicionarAnotacao' => 'eOs',
         'excluirAnotacao' => 'eOs',
         'alterarGarantiaItem' => 'eOs',
@@ -235,6 +256,7 @@ $config['permissions_map'] = [
         'os' => 'rOs',
         'osRapid' => 'rOs',
         'osCustom' => 'rOs',
+        'compromissos' => 'rOs',
         'financeiro' => 'rFinanceiro',
         'financeiroRapid' => 'rFinanceiro',
         'financeiroCustom' => 'rFinanceiro',

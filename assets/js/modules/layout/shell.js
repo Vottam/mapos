@@ -5,8 +5,8 @@
 // sidebar e do modo já vem aplicado pelo assets/js/tema.js no <head>; este
 // módulo só reage às ações do usuário.
 
-import { post } from '../../lib/http.js?v=fix-sidebar-install-final-20261031';
-import { aplicarCor, aplicarModo, CORES, salvarCor, salvarModo } from '../../lib/tema.js?v=fix-sidebar-install-final-20261031';
+import { post } from '../../lib/http.js?v=mapos-534-customer-column-width-20261227-r1';
+import { aplicarCor, aplicarModo, CORES, salvarCor, salvarModo } from '../../lib/tema.js?v=mapos-534-customer-column-width-20261227-r1';
 
 export const CHAVE_SIDEBAR = 'mapos:sidebar';
 

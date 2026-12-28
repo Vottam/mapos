@@ -59,7 +59,7 @@
                         <th>Nº</th>
                         <th>Responsável</th>
                         <th>Data Inicial</th>
-                        <th>Data Final</th>
+                        <th>Data prometida</th>
                         <th>Venc. da Garantia</th>
                         <th>Status</th>
                         <th style="text-align:right">Visualizar / Imprimir</th>
@@ -74,7 +74,7 @@
                             if (($o->garantia_modelo ?? null) === 'por_item') {
                                 $vencGarantia = 'Por item';
                             } elseif ($o->garantia && is_numeric($o->garantia)) {
-                                $garantiaAte = osVencimentoGarantia($o->dataFinal, $o->garantia, $o->status, $o->dataEntrega ?? null);
+                                $garantiaAte = osVencimentoGarantia($o->dataFinal, $o->garantia, $o->status, $o->dataEntrega ?? null, $o->status_legado_original ?? null);
                                 $vencGarantia = $garantiaAte ? date('d/m/Y', strtotime($garantiaAte)) : '';
                             }
                             $corGarantia = '';

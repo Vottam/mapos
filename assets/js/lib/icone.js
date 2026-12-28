@@ -10,7 +10,46 @@
 
 const SVG = 'http://www.w3.org/2000/svg';
 
-export const URL_SPRITE = new URL('../../vendor/lucide/sprite.svg', import.meta.url).href;
+/**
+ * Versão dos assets locais vista pelo NAVEGADOR.
+ *
+ * O shell injeta `app.js?v=<layoutAssetVersion()>`; os módulos dinâmicos herdaram a
+ * query da URL de import (urlDoModulo), então o import.meta.url deste arquivo carrega
+ * a versão mesmo quando foi carregado por `import()` — é essa mesma versão que vale
+ * para CSS, JS e para o sprite referenciado por PHP (iconeSpriteHref). Fallback para a
+ * query do próprio `icone.js` quando a importação vier explícita com `?v=`, e só então
+ * para URL sem versão: a política da release é "todo recurso estático sai versionado",
+ * porque a lição do sprite obsoleto na CDN foi exatamente servir a cópia antiga de um
+ * href sem invalidação (dossiê r2).
+ */
+function versaoAsset() {
+    const atual = new URL(import.meta.url);
+    const proprio = atual.searchParams.get('v');
+    if (proprio !== null) {
+        return proprio;
+    }
+    // Node (testes) e páginas sem o shell v5 não têm document/location: URL sem versão.
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+        return '';
+    }
+    const daPagina = document.querySelector('script[src*="assets/js/app.js"]');
+    if (!daPagina) {
+        return '';
+    }
+    const src = new URL(daPagina.getAttribute('src'), window.location.href);
+
+    return src.searchParams.get('v') ?? '';
+}
+
+export const URL_SPRITE = (() => {
+    const url = new URL('../../vendor/lucide/sprite.svg', import.meta.url);
+    const versao = versaoAsset();
+    if (versao !== '') {
+        url.searchParams.set('v', versao);
+    }
+
+    return url.href;
+})();
 
 export function criarIcone(nome, classe = '', doc = document) {
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(nome)) {

@@ -16,6 +16,33 @@ if (! $historico_disponivel) { ?>
 <?php return;
 }
 
+$entregaHistorico = $entrega_historico ?? [];
+if ($historico === [] && $entregaHistorico !== []) { ?>
+    <ol class="flex flex-col gap-4 border-l-2 border-border pl-6" aria-label="Histórico da OS">
+        <?php foreach ($entregaHistorico as $ev) {
+            $rotuloEvento = match ((string) ($ev->evento ?? 'entrega')) {
+                'correcao' => 'Data efetiva da entrega legada registrada',
+                'legado_reconciliado' => ! empty($ev->data_entrega)
+                    ? 'Entrega histórica preservada (' . dataBr((string) $ev->data_entrega) . ')'
+                    : 'Indicação legada de entrega (sem data comprovada)',
+                default => 'Entrega física confirmada em ' . (! empty($ev->data_entrega) ? dataBr((string) $ev->data_entrega) : '—'),
+            };
+            $autorEv = ! empty($ev->operador_nome) ? (string) $ev->operador_nome : (! empty($ev->usuarios_id) ? 'Usuário #' . (int) $ev->usuarios_id : 'Sistema / migração');
+            $quandoEv = ! empty($ev->data_hora) ? date('d/m/Y \à\s H:i', strtotime((string) $ev->data_hora)) : '';
+            ?>
+            <li class="relative">
+                <span class="absolute top-1 -left-[1.9rem] size-3 rounded-full border-2 border-surface bg-success-ink" aria-hidden="true"></span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <?= component('pill-status', ['label' => 'Entrega física', 'variant' => 'success', 'dot' => false]) ?>
+                    <span class="text-caption font-semibold text-text"><?= e($rotuloEvento) ?></span>
+                </div>
+                <p class="mt-1 text-caption text-muted"><?= e($autorEv . ($quandoEv !== '' ? ' · ' . $quandoEv : '') . (! empty($ev->observacao) ? ' · ' . $ev->observacao : '')) ?></p>
+            </li>
+        <?php } ?>
+    </ol>
+<?php return;
+}
+
 if ($historico === []) { ?>
     <?= component('empty-state', [
         'title' => 'Histórico disponível a partir desta versão',
@@ -73,3 +100,30 @@ $timelineAnel = [
         </li>
     <?php } ?>
 </ol>
+<?php if ($entregaHistorico !== []) { ?>
+    <div class="mt-6 border-t border-border-subtle pt-4">
+        <h3 class="text-heading-sm text-text">Histórico de entrega física</h3>
+        <ol class="mt-3 flex flex-col gap-4 border-l-2 border-border pl-6" aria-label="Histórico de entrega física">
+            <?php foreach ($entregaHistorico as $ev) {
+                $rotuloEvento = match ((string) ($ev->evento ?? 'entrega')) {
+                    'correcao' => 'Data efetiva da entrega legada registrada',
+                    'legado_reconciliado' => ! empty($ev->data_entrega)
+                        ? 'Entrega histórica preservada (' . dataBr((string) $ev->data_entrega) . ')'
+                        : 'Indicação legada de entrega (sem data comprovada)',
+                    default => 'Entrega física confirmada em ' . (! empty($ev->data_entrega) ? dataBr((string) $ev->data_entrega) : '—'),
+                };
+                $autorEv = ! empty($ev->operador_nome) ? (string) $ev->operador_nome : (! empty($ev->usuarios_id) ? 'Usuário #' . (int) $ev->usuarios_id : 'Sistema / migração');
+                $quandoEv = ! empty($ev->data_hora) ? date('d/m/Y \à\s H:i', strtotime((string) $ev->data_hora)) : '';
+                ?>
+                <li class="relative">
+                    <span class="absolute top-1 -left-[1.9rem] size-3 rounded-full border-2 border-surface bg-success-ink" aria-hidden="true"></span>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <?= component('pill-status', ['label' => 'Entrega física', 'variant' => 'success', 'dot' => false]) ?>
+                        <span class="text-caption font-semibold text-text"><?= e($rotuloEvento) ?></span>
+                    </div>
+                    <p class="mt-1 text-caption text-muted"><?= e($autorEv . ($quandoEv !== '' ? ' · ' . $quandoEv : '') . (! empty($ev->observacao) ? ' · ' . $ev->observacao : '')) ?></p>
+                </li>
+            <?php } ?>
+        </ol>
+    </div>
+<?php } ?>

@@ -60,7 +60,25 @@ $texto = static fn (string $nome, string $label, ?string $ajuda = null) => [
         : $ajuda,
 ];
 
-$statusOpcoes = array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STATUS_VARIANTES));
+// OPS-01/OPS-02: formulário contém SOMENTE os 7 estados operacionais definitivos (T01),
+// apresentados na ordem canônica e agrupados nas três etapas.
+$statusOpcoesPlanas = function_exists('osStatusOperacionaisOpcoes')
+    ? osStatusOperacionaisOpcoes()
+    : array_combine(OS_STATUS_OPERACIONAIS_IDS, OS_STATUS_OPERACIONAIS_IDS);
+$statusOpcoes = function_exists('osStatusOperacionaisPorEtapa')
+    ? array_map(
+        static fn (array $etapa): array => ['label' => $etapa['rotulo'], 'options' => $etapa['opcoes']],
+        osStatusOperacionaisPorEtapa()
+    )
+    : $statusOpcoesPlanas;
+// Valor histórico já gravado que não é mais atribuível (Faturado, Entregue,
+// Negociação ou Aprovado): o registro é preservado e exibido, mas o operador
+// precisa escolher um dos 7 status definitivos para regularizar a OS.
+$statusAtualNaoAtribuivel = $editando && function_exists('osStatusNaoAtribuivel') && osStatusNaoAtribuivel((string) ($os->status ?? ''));
+$legadoStatusPendente = $statusAtualNaoAtribuivel;
+$statusSelecionado = $legadoStatusPendente
+    ? (osStatusOperacionalValido((string) ($valores['status'] ?? '')) ? $valores['status'] : null)
+    : (($valores['status'] ?? '') !== '' ? $valores['status'] : 'Aberto');
 ?>
 <div class="flex max-w-4xl flex-col gap-4 pt-2 pb-8" <?= js_module('os/formulario') ?> data-documento-busca="<?= e($urlPath(site_url('clientes/buscarPorDocumento'))) ?>" data-equipamentos-url="<?= e($urlPath(site_url('equipamentos/porCliente'))) ?>" data-historico-url="<?= e($urlPath(site_url('equipamentos/historicoSerial'))) ?>" data-os-id="<?= e((string) ($os->idOs ?? 0)) ?>">
     <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -96,6 +114,12 @@ $statusOpcoes = array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STA
         <input type="hidden" name="os_create_token" value="<?= e($os_create_token ?? '') ?>">
         <?php if ($editando) { ?>
             <input type="hidden" name="idOs" value="<?= (int) $os->idOs ?>">
+            <?php
+            // HOM-16 §4: portadores da trilha de negociação. Existem só na edição —
+            // na criação a primeira promessa não é renegociação, e campos vazios no
+            // POST de criação não mudam comportamento algum.
+            echo osTrilhaNegociacaoCampos($valores);
+            ?>
         <?php } ?>
 
         <section class="<?= e($caixa) ?>" aria-labelledby="secao-responsaveis">
@@ -153,17 +177,41 @@ $statusOpcoes = array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STA
             </div>
         </section>
 
-        <section class="<?= e($caixa) ?>" aria-labelledby="secao-situacao">
+        <section class="<?= e($caixa) ?>" aria-labelledby="secao-situacao" <?= js_module('os/compromisso') ?> data-os-negociacao-form data-compromisso-url="<?= e($urlPath(site_url('mapos/compromissoDisponibilidade'))) ?>" data-os-id="<?= e((string) ($os->idOs ?? 0)) ?>" data-hoje-operacional="<?= e((string) ($hoje_operacional ?? '')) ?>" data-promessa-vigente="<?= e((string) ($promessa_vigente ?? '')) ?>">
             <h2 id="secao-situacao" class="text-heading-sm text-text">Situação e prazos</h2>
             <div class="<?= e($grade) ?>">
+                <?php if ($legadoStatusPendente) { ?>
+                    <div class="sm:col-span-2 mb-2">
+                        <?= component('alert', [
+                            'variant' => 'warning',
+                            'message' => (osStatusRemovidoNaoAtribuivel((string) ($os->status ?? ''))
+                                ? 'Status histórico "' . $os->status . '": este valor não faz mais parte dos status operacionais da OS. O registro original é preservado no histórico. Selecione abaixo um dos 7 status operacionais definitivos.'
+                                : 'Revisão de status operacional necessária: esta OS legada mantém o registro original "' . $os->status . '" sem histórico conclusivo. O faturamento e a entrega física permanecem preservados. Selecione abaixo o status operacional real para regularizar.'),
+                        ]) ?>
+                    </div>
+                <?php } ?>
                 <?= component('select', [
                     'name' => 'status',
-                    'label' => 'Status',
+                    'label' => 'Status operacional',
                     'required' => true,
                     'options' => $statusOpcoes,
-                    'selected' => $valores['status'] !== '' ? $valores['status'] : null,
+                    'placeholder' => $legadoStatusPendente ? 'Selecione o status operacional real…' : null,
+                    'selected' => $statusSelecionado,
                     'error' => $errosDeCampo['status'] ?? null,
-                    'help' => $editando ? 'Cancelar a OS devolve os produtos ao estoque.' : null,
+                    'help' => $legadoStatusPendente
+                        ? 'Escolha um dos 7 status operacionais definitivos para regularizar esta OS.'
+                        : 'Faturamento e entrega física são registrados na tela da OS de forma independente.',
+                    // Missão AUTOMATIC_COMMITMENT_REVIEW_ON_STATUS_TRANSITION: o select
+                    // carrega o status ANTERIOR real do banco. O módulo JS usa este par
+                    // (anterior → selecionado) para abrir automaticamente o modal de
+                    // revisão do compromisso ao ingressar em Orçamento/Aguardando Peças.
+                    // Quem decide e grava continua sendo o servidor.
+                    'attrs' => [
+                        'data-os-status-anterior' => $editando ? (string) ($os->status ?? '') : '',
+                        // Regularização de OS legada pendente não é transição operacional
+                        // atual: o gatilho automático fica desligado (§9 da missão).
+                        'data-os-revisao-status' => ($editando && ! $legadoStatusPendente) ? '1' : '0',
+                    ],
                 ]) ?>
                 <div class="hidden sm:block" aria-hidden="true"></div>
                 <?= component('input', [
@@ -176,21 +224,126 @@ $statusOpcoes = array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STA
                     'attrs' => ['data-msg-vazio' => 'Informe a data inicial.'],
                 ]) ?>
                 <?= component('input', [
-                    'name' => 'dataFinal',
-                    'label' => 'Data final prevista',
+                    'name' => 'dataPrometida',
+                    'label' => 'Data prometida ao cliente',
                     'type' => 'date',
-                    'required' => false,
-                    'value' => $valores['dataFinal'] !== '' ? $valores['dataFinal'] : null,
-                    'error' => $errosDeCampo['dataFinal'] ?? null,
-                    'help' => 'Opcional: previsão de entrega ao cliente. A data efetiva é registrada pelo status Entregue.',
-                    'attrs' => ['data-msg-invalido' => 'Informe uma data final válida.'],
+                    'required' => ! $editando,
+                    'value' => $valores['dataPrometida'] !== '' ? $valores['dataPrometida'] : ($editando ? null : ($data_prometida_sugerida ?? null)),
+                    'error' => $errosDeCampo['dataPrometida'] ?? null,
+                    'help' => ! empty($promessa_encerrada)
+                        ? 'Esta é a última promessa registrada e ela já foi ENCERRADA junto com o ciclo operacional. O valor é histórico e continua consultável; alterá-lo aqui cria uma nova promessa, não reabre a anterior.'
+                        : 'Promessa técnica do MapOS. A primeira data disponível é sugerida; o servidor valida a capacidade novamente ao salvar. Deixar em branco mantém a promessa vigente na edição e agenda a vaga automaticamente na criação.',
+                    'attrs' => [
+                        'data-compromisso-date' => true,
+                        // Diz ao JavaScript que o valor exibido é HISTÓRICO, de um ciclo já
+                        // encerrado, e não uma nova promessa sendo digitada. Sem isto, a tela
+                        // exibia "A data informada está no passado... escolha hoje ou uma data
+                        // futura para continuar" numa OS já encerrada — ordem sem sentido, porque
+                        // não há nada a continuar. O campo nunca chegou a bloquear o salvamento
+                        // (`limiteDePromessa()` já punha o mínimo na própria data histórica), mas
+                        // o texto assustava e contradizia a informação de encerramento ao lado.
+                        'data-promessa-encerrada' => ! empty($promessa_encerrada) ? '1' : '0',
+                    ],
                 ]) ?>
+                <input type="hidden" name="urgente" value="0">
+                <?= component('checkbox', [
+                    'name' => 'urgente',
+                    'id' => 'os-urgente',
+                    'value' => '1',
+                    'label' => 'Serviço urgente',
+                    'checked' => ($valores['urgente'] ?? '0') === '1' || (int) ($os->urgente ?? 0) === 1,
+                    'help' => 'Urgência pode exceder a capacidade diária, sem deslocar outras OS; exige justificativa operacional no histórico.',
+                ]) ?>
+                <?php
+                // ENCERRAMENTO OPERACIONAL (missão TERMINAL_COMMITMENT_LIFECYCLE_FIX, §9).
+                //
+                // A seção chamava-se "Finalização técnica" e só consultava
+                // `os_finalizacoes`. Numa OS Cancelada ou Sem Conserto isso exibia
+                // "Equipamento ainda não finalizado" seguido de "Ao salvar a OS com
+                // status Finalizado…", mensagem que sugeria que o compromisso seguia
+                // aberto esperando o status Finalizado — falso, porque os TRÊS estados
+                // terminais encerram o ciclo operacional. Era o sintoma relatado pelo
+                // proprietário na OS 1296.
+                //
+                // Agora a seção reflete o conceito amplo de encerramento operacional e
+                // lê a fonte canônica `Os_encerramento_operacional`. As informações
+                // específicas de sucesso técnico e reparo continuam exibidas quando
+                // aplicáveis, e a data efetiva de entrega permanece campo independente
+                // logo abaixo. Quando não há data exata comprovada, isso é DITO — não se
+                // fabrica data de encerramento.
+                $encerramentoOperacional = $encerramento_operacional ?? null;
+                $encerramento = is_array($encerramentoOperacional) ? $encerramentoOperacional : [];
+                $ehTerminalOs = (bool) ($encerramento['terminal'] ?? false);
+                $resultadoTerminalOs = (string) ($encerramento['resultado_terminal'] ?? '');
+                $sucessoTecnicoOs = (bool) ($encerramento['sucesso_tecnico'] ?? false);
+                $dataEncerramentoOs = $encerramento['data_encerramento'] ?? null;
+                $dataComprovadaOs = (bool) ($encerramento['data_comprovada'] ?? false);
+                $rotuloResultadoOs = (string) ($encerramento['rotulo_resultado'] ?? '');
+                $situacaoCompromissoOs = (string) ($encerramento['situacao_compromisso'] ?? '');
+                $mensagemEncerramentoOs = (string) ($encerramento['mensagem'] ?? '');
+                $finalizacao = $finalizacao_tecnica ?? null;
+                $finalizadoEm = (string) ($finalizacao['finalizado_em'] ?? '');
+                ?>
+                <div class="rounded-lg border border-border bg-surface-subtle p-3" data-os-finalizacao data-os-encerramento-operacional>
+                    <span class="block text-caption text-muted">Encerramento operacional</span>
+                    <?php if ($ehTerminalOs) { ?>
+                        <p class="mt-1 text-body-md font-semibold text-text">
+                            <?= e($rotuloResultadoOs !== '' ? $rotuloResultadoOs : (string) ($encerramento['situacao'] ?? '')) ?>
+                        </p>
+                        <?php if ($dataComprovadaOs && $dataEncerramentoOs !== null) { ?>
+                            <p class="mt-1 text-body-md text-text tabular-nums" data-os-encerramento-data>
+                                <?= e(date('d/m/Y', strtotime((string) $dataEncerramentoOs))
+                                    . (strlen((string) $dataEncerramentoOs) > 10 ? ' às ' . date('H:i', strtotime((string) $dataEncerramentoOs)) : '')) ?>
+                            </p>
+                        <?php } else { ?>
+                            <p class="mt-1 text-body-md text-muted" data-os-encerramento-data-sem-evidencia>Data de encerramento não comprovada historicamente</p>
+                        <?php } ?>
+                        <p class="mt-1 text-caption text-muted" data-os-encerramento-compromisso>Compromisso: <?= e($situacaoCompromissoOs) ?></p>
+                        <?php if (($encerramento['motivo'] ?? '') !== '') { ?>
+                            <p class="mt-1 text-caption text-muted" data-os-encerramento-motivo>Motivo registrado: <?= e((string) $encerramento['motivo']) ?></p>
+                        <?php } ?>
+                        <?php if ($sucessoTecnicoOs && $finalizadoEm !== '') { ?>
+                            <p class="mt-1 text-caption <?= ($os->dataEntrega ?? null) === null ? 'text-info-ink' : 'text-success-ink' ?>">
+                                <?= ($os->dataEntrega ?? null) === null
+                                    ? 'Equipamento finalizado — aguardando retirada'
+                                    : 'Equipamento finalizado e retirado em ' . e(dataBr((string) $os->dataEntrega)) ?>
+                            </p>
+                        <?php } elseif (! $sucessoTecnicoOs) { ?>
+                            <p class="mt-1 text-caption text-muted" data-os-encerramento-nao-e-reparo><?= e($mensagemEncerramentoOs) ?></p>
+                        <?php } ?>
+                        <?php if ($dataComprovadaOs) { ?>
+                            <p class="mt-1 text-caption text-muted" data-os-encerramento-origem>
+                                Origem da data: <?= e(match ((string) ($encerramento['origem_data'] ?? '')) {
+                                    'finalizacao_tecnica' => 'finalização técnica registrada pelo sistema',
+                                    'compromisso_resolvido' => 'resolução do compromisso',
+                                    'historico_status' => 'histórico de transição de status',
+                                    default => 'não comprovada',
+                                }) ?>.
+                            </p>
+                        <?php } ?>
+                        <p class="mt-1 text-caption text-muted">Encerrar o ciclo não depende de faturamento nem de retirada física — cada um é registrado de forma independente.</p>
+                    <?php } else { ?>
+                        <?php if ($finalizadoEm !== '') { ?>
+                            <p class="mt-1 text-body-md text-text tabular-nums">
+                                <?= e(date('d/m/Y', strtotime($finalizadoEm)) . ' às ' . date('H:i', strtotime($finalizadoEm))) ?>
+                            </p>
+                            <p class="mt-1 text-caption text-muted">Equipamento finalizado — aguardando retirada.</p>
+                        <?php } else { ?>
+                            <p class="mt-1 text-body-md text-muted">Ciclo operacional em aberto</p>
+                            <p class="mt-1 text-caption text-muted" data-os-encerramento-orientacao>
+                                O ciclo se encerra ao salvar a OS como Finalizado, Cancelado ou Sem Conserto.
+                                Nos três casos o compromisso vigente é encerrado, o atraso ativo é interrompido
+                                e a vaga prometida é liberada.
+                            </p>
+                        <?php } ?>
+                    <?php } ?>
+                </div>
                 <?= component('input', [
                     'name' => 'dataEntrega',
                     'label' => 'Data efetiva da entrega',
                     'type' => 'date',
                     'value' => $valores['dataEntrega'] !== '' ? $valores['dataEntrega'] : null,
-                    'help' => 'Preenchida automaticamente na transição para Entregue; não é editável.',
+                    'help' => 'Registrada pela operação de entrega, no botão Entregar da tela da OS. É um fato independente do encerramento operacional e do faturamento — não é editável aqui.',
                     'attrs' => ['readonly' => true, 'aria-readonly' => 'true', 'data-data-entrega-efetiva' => true],
                 ]) ?>
                 <?php if (($os->garantia_modelo ?? null) === 'por_item' && ! empty($itensGarantiaNormalizados)) { ?>
@@ -314,4 +467,51 @@ $statusOpcoes = array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STA
     <?php if ($pode['cadastrar_cliente']) { ?>
         <?php $this->load->view('clientes/partes/cadastro-rapido') ?>
     <?php } ?>
+
+    <?php
+    // HOM-16 §4: modal integrado ao salvamento. Aparece só na edição de OS que já tem
+    // promessa registrada — é ali que a data prometida pode ser alterada. Abrir o
+    // diálogo no carregamento só acontece quando o servidor pediu (recusa por trilha
+    // incompleta ou conflito de vaga), nunca por iniciativa da view.
+    if ($editando) {
+        $this->load->view('os/partes/negociacao-promessa', [
+            'os' => $os,
+            'promessaVigente' => (string) ($promessa_vigente ?? ''),
+            'valores' => $valores,
+            'opcoes' => $opcoes_negociacao ?? [],
+            'aberto' => ! empty($renegociacao_incompleta) || ! empty($conflito_disponibilidade) || ! empty($revisao_status_pendente),
+            // HOM-16-R1: só a recusa da TRILHA reabre o diálogo para correção. Conflito
+            // de agenda continua no calendário próprio (um clique resolve a vaga), e a
+            // data recusada é a chave que impede o reenvio cego do mesmo POST.
+            'recusada' => ! empty($renegociacao_incompleta),
+            'mensagemServidor' => (string) ($negociacao_erro ?? ''),
+            'dataRecusada' => (string) ($negociacao_data_recusada ?? ''),
+            // Revisão consciente de etapa: quando o servidor recusou a transição por
+            // falta de decisão, o modal reabre em MODO DE REVISÃO com o contexto real
+            // (status anterior, novo status, promessa vigente, motivo sugerido).
+            'revisaoAberta' => ! empty($revisao_status_pendente),
+            'revisaoContexto' => is_array($revisao_status_contexto ?? null) ? $revisao_status_contexto : null,
+        ]);
+    }
+
+    // Conflito de disponibilidade detectado no salvamento: o modal abre com o
+    // calendário do mês e a sugestão do serviço. O POST continua nos campos (o
+    // re-render comum do formulário já devolveu tudo), então escolher outra data é
+    // a única coisa que muda antes do novo envio.
+    $conflito = $conflito_disponibilidade ?? null;
+    if (is_array($conflito) && ($conflito['data'] ?? '') !== '') {
+        $this->load->view('os/partes/compromisso-conflito', [
+            'id' => 'compromisso-conflito',
+            'dataConflito' => (string) $conflito['data'],
+            'mensagem' => (string) ($conflito['mensagem'] ?? ''),
+            'motivo' => (string) ($conflito['motivo'] ?? ''),
+            'feriado_nome' => $conflito['feriado_nome'] ?? null,
+            'sugestao' => (string) ($conflito['sugestao'] ?? ''),
+            'sugestaoComVaga' => (bool) ($conflito['sugestao_com_vaga'] ?? false),
+            'urlCalendario' => (string) ($conflito['url_calendario'] ?? site_url('mapos/calendarioDisponibilidade')),
+            'osId' => (int) ($os->idOs ?? 0),
+            'aberto' => true,
+        ]);
+    }
+    ?>
 </div>

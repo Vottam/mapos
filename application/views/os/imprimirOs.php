@@ -81,12 +81,15 @@ $logoImpressao = is_string($logoConfiguradoLocal)
                                 <tr class="table-secondary">
                                     <th class="text-center" style="text-align:center;">STATUS</th>
                                     <th class="text-center" style="text-align:center;">DATA INICIAL</th>
-                                    <th class="text-center" style="text-align:center;">DATA FINAL</th>
+                                    <th class="text-center" style="text-align:center;">DATA PROMETIDA</th>
                                     <?php if (($result->garantia_modelo ?? null) !== 'por_item' && $result->garantia) : ?>
                                         <th class="text-center" style="text-align:center;">GARANTIA</th>
                                     <?php endif; ?>
-                                    <?php if (($result->garantia_modelo ?? null) !== 'por_item' && in_array($result->status, ['Finalizado', 'Faturado', 'Entregue'])) : ?>
+                                    <?php if (($result->garantia_modelo ?? null) !== 'por_item' && ! empty($garantiaAte)) : ?>
                                         <th class="text-center" style="text-align:center;">VENC. GARANTIA</th>
+                                    <?php endif; ?>
+                                    <?php $entregaImp = osSituacaoEntrega($result); if ($entregaImp['entregue'] && ! $entregaImp['legado_sem_data']) : ?>
+                                        <th class="text-center" style="text-align:center;">ENTREGA</th>
                                     <?php endif; ?>
                                 </tr>
                             </thead>
@@ -98,8 +101,11 @@ $logoImpressao = is_string($logoConfiguradoLocal)
                                     <?php if (($result->garantia_modelo ?? null) !== 'por_item' && $result->garantia) : ?>
                                         <td class="text-center" style="text-align:center;"><?= $result->garantia . ' dia(s)' ?></td>
                                     <?php endif; ?>
-                                    <?php if (($result->garantia_modelo ?? null) !== 'por_item' && in_array($result->status, ['Finalizado', 'Faturado', 'Entregue'])) : ?>
+                                    <?php if (($result->garantia_modelo ?? null) !== 'por_item' && ! empty($garantiaAte)) : ?>
                                         <td class="text-center" style="text-align:center;"><?= $garantiaAte ? date('d/m/Y', strtotime($garantiaAte)) : '' ?></td>
+                                    <?php endif; ?>
+                                    <?php if ($entregaImp['entregue'] && ! $entregaImp['legado_sem_data']) : ?>
+                                        <td class="text-center" style="text-align:center;"><?= e($entregaImp['data_br']) ?></td>
                                     <?php endif; ?>
                                 </tr>
                             </tbody>
@@ -363,7 +369,7 @@ $totalProdutos = 0; ?>
                                     <tr class="table-secondary">
                                         <th class="text-center" style="text-align:center;">STATUS</th>
                                         <th class="text-center" style="text-align:center;">DATA INICIAL</th>
-                                        <th class="text-center" style="text-align:center;">DATA FINAL</th>
+                                        <th class="text-center" style="text-align:center;">DATA PROMETIDA</th>
                                         <?php if (($result->garantia_modelo ?? null) !== 'por_item' && $result->garantia) : ?>
                                             <th class="text-center" style="text-align:center;">GARANTIA</th>
                                         <?php endif; ?>

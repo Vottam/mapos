@@ -30,7 +30,7 @@
                                 <tr>
                                     <th width="70" align="center" style="font-size: 12px">OS</th>
                                     <th width="200" align="center" style="font-size: 12px">CLIENTE</th>
-                                    <th width="150" align="center" style="font-size: 12px">STATUS</th>
+                                    <th width="150" align="center" style="font-size: 12px">STATUS OPERACIONAL</th>
                                     <th width="100" align="center" style="font-size: 12px">DATA</th>
                                     <th width="400" align="center" style="font-size: 12px">DESCRIÇÃO</th>
                                     <th width="140" align="center" style="font-size: 12px">TOTAL PRODUTOS</th>

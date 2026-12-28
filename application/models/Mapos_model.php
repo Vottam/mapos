@@ -308,7 +308,9 @@ class Mapos_model extends CI_Model
     public function osParaPainel(array $status, int $limite, ?string $inicio = null, ?string $fim = null): array
     {
         $this->db
-            ->select('os.idOs, os.status, os.dataFinal, os.clientes_id, clientes.nomeCliente')
+            // HOM-12: `urgente` entra na lista operacional para a agenda do painel
+            // poder destacar a urgência na célula de prazo, e não só no calendário.
+            ->select('os.idOs, os.status, os.dataFinal, os.urgente, os.clientes_id, clientes.nomeCliente')
             ->from('os')
             ->join('clientes', 'clientes.idClientes = os.clientes_id', 'left')
             ->where_in('os.status', $status);

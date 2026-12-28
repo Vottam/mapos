@@ -262,9 +262,15 @@ final class OsTelaTest extends MaposTestCase
 
     public function testVencimentoDaGarantiaEOpcoesDeCobranca(): void
     {
-        $this->assertSame('2026-11-09', osVencimentoGarantia('2026-10-10', '30', 'Finalizado'));
-        $this->assertNull(osVencimentoGarantia('2026-10-10', '30', 'Aberto'), 'A garantia só corre depois de finalizada.');
-        $this->assertNull(osVencimentoGarantia('2026-10-10', '', 'Faturado'));
+        // Nova regra aprovada (Seção 13 / T20 / T48): garantia inicia pela entrega física efetiva,
+        // não pela promessa nem pelo faturamento; garantias históricas legadas são preservadas.
+        $this->assertSame('2026-11-09', osVencimentoGarantia('2026-10-10', '30', 'Finalizado', '2026-10-10'));
+        $this->assertSame('2026-11-09', osVencimentoGarantia('2026-10-10', '30', 'Sem Conserto', '2026-10-10'));
+        $this->assertSame('2026-11-09', osVencimentoGarantia('2026-10-10', '30', 'Cancelado', '2026-10-10'));
+        $this->assertNull(osVencimentoGarantia('2026-10-10', '30', 'Finalizado', null), 'Sem entrega efetiva, a promessa não inicia garantia em OS nova.');
+        $this->assertNull(osVencimentoGarantia('2026-10-10', '30', 'Aberto', null), 'A garantia não corre sem entrega efetiva.');
+        $this->assertNull(osVencimentoGarantia('2026-10-10', '', 'Faturado', null));
+        $this->assertSame('2026-11-09', osVencimentoGarantia('2026-10-10', '30', 'Entregue', null), 'Garantia histórica legada preservada.');
 
         $opcoes = osOpcoesDeCobranca([
             'asaas' => ['name' => 'Asaas', 'library_name' => 'Asaas', 'payment_methods' => [['name' => 'Boleto', 'value' => 'boleto'], ['name' => 'Link', 'value' => 'link']]],
@@ -481,7 +487,7 @@ final class OsTelaTest extends MaposTestCase
 
         return [
             'os' => (object) [
-                'idOs' => 9, 'faturado' => $editavel ? 0 : 1, 'status' => $editavel ? 'Em Andamento' : 'Faturado', 'nomeCliente' => 'Ana ' . $xss, 'nome' => 'Técnico',
+                'idOs' => 9, 'faturado' => $editavel ? 0 : 1, 'lancamento' => $editavel ? null : 10, 'faturado_real' => ! $editavel, 'status' => $editavel ? 'Em Andamento' : 'Finalizado', 'nomeCliente' => 'Ana ' . $xss, 'nome' => 'Técnico',
                 'clientes_id' => 3, 'celular_cliente' => '11999998888', 'telefone_cliente' => '', 'dataInicial' => '2026-10-01', 'dataFinal' => '2026-10-10',
                 'garantia' => '90', 'refGarantia' => 'Termo 90', 'garantias_id' => 2, 'descricaoProduto' => 'Notebook<br>' . "\n" . '&lt;b&gt;', 'defeito' => '<p>Não <b>liga</b></p>' . $xss,
                 'observacoes' => '', 'laudoTecnico' => null,
@@ -535,6 +541,7 @@ final class OsTelaTest extends MaposTestCase
         $this->assertStringContainsString('id="form-faturar"', $resumo);
         $this->assertStringContainsString('Laudo técnico', $resumo);
         $this->assertStringContainsString('Não informado', $resumo);
+        $this->assertStringContainsString('O status operacional atual', $resumo);
         $this->assertStringContainsString('os/editar/', $resumo);
 
         $produtos = $this->renderizar('os/visualizar', ['aba' => 'produtos'] + $this->dadosDaTela(true));
@@ -543,7 +550,7 @@ final class OsTelaTest extends MaposTestCase
         $this->assertStringContainsString('os/autoCompleteProduto', $produtos);
 
         $faturada = $this->renderizar('os/visualizar', ['aba' => 'resumo'] + $this->dadosDaTela(false));
-        $this->assertStringContainsString('não podem mais ser alterados', $faturada);
+        $this->assertStringContainsString('Faturado (a receber)', $faturada);
         $this->assertStringContainsString('Equipamento e serviço', $faturada);
         $this->assertStringNotContainsString('os/editar/', $faturada);
         $this->assertStringNotContainsString('data-modal-abrir="excluir-', $faturada);
@@ -877,7 +884,7 @@ final class OsTelaTest extends MaposTestCase
         // partes). A mensagem combinada com o desconto saiu do endpoint; o
         // zeroing do desconto geral é conferido direto no banco.
         $this->assertSame('Produto excluído da OS.', $corpo['message']);
-        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
+        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix', 'compromissos', 'entrega'], array_keys($corpo['html']));
         $this->assertSame(50.0, $this->model()->totais($this->model()->getById(1))['total'], 'Só o serviço de R$ 50,00 resta.');
         $this->assertSame(0, (int) $this->db->query('SELECT COUNT(*) AS n FROM produtos_os WHERE os_id = 1')->row()->n);
         $this->assertSame(13, (int) $this->db->query('SELECT estoque FROM produtos WHERE idProdutos = 1')->row()->estoque, 'Os 3 voltam ao estoque (10 + 3), não os 99 do POST.');
@@ -1057,7 +1064,7 @@ final class OsTelaTest extends MaposTestCase
         $this->assertSame(300.0, (float) $linha->subTotal);
         $this->assertSame(0.0, (float) $linha->desconto);
         $this->assertNull($linha->tipo_desconto);
-        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
+        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix', 'compromissos', 'entrega'], array_keys($corpo['html']));
         $this->assertSame(315.0, (float) $corpo['totais']['total'], 'Bruto 350 com o desconto geral de 10% recalculado.');
         $this->assertSame(0.0, (float) $corpo['totais']['descontoItens']);
     }
@@ -1162,7 +1169,7 @@ final class OsTelaTest extends MaposTestCase
         [$status, $corpo] = $this->resposta($controller);
         $this->assertSame(200, $status, (string) json_encode($corpo));
         // trechosDaOs() devolve todas as partes da tela, na ordem do contrato.
-        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix'], array_keys($corpo['html']));
+        $this->assertSame(['produtos', 'servicos', 'anexos', 'anotacoes', 'historico', 'abas', 'totais', 'desconto', 'pix', 'compromissos', 'entrega'], array_keys($corpo['html']));
         $os = $this->db->query('SELECT * FROM os WHERE idOs = 1')->row();
         $this->assertSame(315.0, (float) $os->valor_desconto, 'O desconto é calculado no servidor (10% de 350); o "resultado" do navegador é ignorado.');
         $this->assertSame('porcento', $os->tipo_desconto);
@@ -1220,13 +1227,10 @@ final class OsTelaTest extends MaposTestCase
 
         $os = $this->db->query('SELECT * FROM os WHERE idOs = 1')->row();
         $this->assertSame(1, (int) $os->faturado);
-        $this->assertSame('Faturado', $os->status);
+        $this->assertSame('Aberto', $os->status, 'Faturar preserva o status operacional anterior (OPS-03 / T04).');
         $this->assertSame((int) $lancamento->idLancamentos, (int) $os->lancamento, 'os.lancamento passa a ser preenchido.');
-
-        $historico = $this->db->query('SELECT * FROM os_historico')->row();
-        $this->assertSame('Aberto', $historico->status_anterior);
-        $this->assertSame('Faturado', $historico->status_novo);
-        $this->assertSame(7, (int) $historico->usuarios_id);
+        $this->assertNull($os->dataEntrega, 'Faturar não registra entrega física automaticamente.');
+        $this->assertNull($this->db->query('SELECT * FROM os_historico')->row(), 'Faturar não grava transição de status Faturado em os_historico.');
     }
 
     public function testFaturarComErroDeCampoNaoGrava(): void

@@ -64,7 +64,7 @@
                                         <input id="dataInicial" disabled="disabled" class="span12 datepicker" type="text" name="dataInicial" value="<?php echo date('d/m/Y', strtotime($result->dataInicial)); ?>" />
                                     </div>
                                     <div class="span3">
-                                        <label for="dataFinal">Data Final</label>
+                                        <label for="dataFinal">Data prometida</label>
                                         <input id="dataFinal" disabled="disabled" class="span12 datepicker" type="text" name="dataFinal" value="<?php echo date('d/m/Y', strtotime($result->dataFinal)); ?>" />
                                     </div>
 

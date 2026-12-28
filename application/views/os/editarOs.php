@@ -93,39 +93,12 @@
                                         <div class="span3">
                                             <label for="status">Status<span class="required">*</span></label>
                                             <select class="span12" name="status" id="status" value="">
-                                                <option <?php if ($result->status == 'Aberto') {
-                                                    echo 'selected';
-                                                } ?> value="Aberto">Aberto</option>
-                                                <option <?php if ($result->status == 'Orçamento') {
-                                                    echo 'selected';
-                                                } ?> value="Orçamento">Orçamento</option>
-                                                <option <?php if ($result->status == 'Negociação') {
-                                                    echo 'selected';
-                                                } ?> value="Negociação">Negociação</option>
-                                                <option <?php if ($result->status == 'Aprovado') {
-                                                    echo 'selected';
-                                                } ?> value="Aprovado">Aprovado</option>
-                                                <option <?php if ($result->status == 'Aguardando Peças') {
-                                                    echo 'selected';
-                                                } ?> value="Aguardando Peças">Aguardando Peças</option>
-                                                <option <?php if ($result->status == 'Em Andamento') {
-                                                    echo 'selected';
-                                                } ?> value="Em Andamento">Em Andamento</option>
-                                                <option <?php if ($result->status == 'Finalizado') {
-                                                    echo 'selected';
-                                                } ?> value="Finalizado">Finalizado</option>
-                                                <option <?php if ($result->status == 'Faturado') {
-                                                    echo 'selected';
-                                                } ?> value="Faturado">Faturado</option>
-                                                <option <?php if ($result->status == 'Entregue') {
-                                                    echo 'selected';
-                                                } ?> value="Entregue">Entregue</option>
-                                                <option <?php if ($result->status == 'Cancelado') {
-                                                    echo 'selected';
-                                                } ?> value="Cancelado">Cancelado</option>
-                                                <option <?php if ($result->status == 'Sem Conserto') {
-                                                    echo 'selected';
-                                                } ?> value="Sem Conserto">Sem Conserto</option>
+                                                <?php if (osStatusLegadoNaoOperacional((string) ($result->status ?? ''))) { ?>
+                                                    <option value="" disabled selected>Selecione o status operacional real (legado: <?= e($result->status) ?>)</option>
+                                                <?php } ?>
+                                                <?php foreach (OS_STATUS_OPERACIONAIS_IDS as $statusOpcao) { ?>
+                                                    <option value="<?= e($statusOpcao) ?>" <?= ($result->status ?? '') === $statusOpcao ? 'selected' : '' ?>><?= e($statusOpcao) ?></option>
+                                                <?php } ?>
                                             </select>
                                         </div>
                                         <div class="span3">

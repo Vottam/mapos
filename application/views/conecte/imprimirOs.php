@@ -58,7 +58,7 @@ $garantiaAte = ($result->garantia_modelo ?? null) === 'por_item'
                                 <tr class="table-secondary">
                                     <th class="text-center">STATUS</th>
                                     <th class="text-center">DATA INICIAL</th>
-                                    <th class="text-center">DATA FINAL</th>
+                                    <th class="text-center">DATA PROMETIDA</th>
                                     <?php if (($result->garantia_modelo ?? null) !== 'por_item' && $result->garantia) : ?>
                                         <th class="text-center">GARANTIA</th>
                                     <?php endif; ?>
@@ -265,7 +265,7 @@ $garantiaAte = ($result->garantia_modelo ?? null) === 'por_item'
                 <div class="detalhes">
                     <span>Data inicial: <b><?= date('d/m/Y', strtotime($result->dataInicial)) ?></b></span>
                     <span>ORDEM DE SERVIÇO <b>#<?= str_pad($result->idOs, 4, 0, STR_PAD_LEFT) ?></b></span>
-                    <span>Data final: <b><?= $result->dataFinal ? date('d/m/Y', strtotime($result->dataFinal)) : '' ?></b></span>
+                    <span>Data prometida: <b><?= $result->dataFinal ? date('d/m/Y', strtotime($result->dataFinal)) : 'Sem data' ?></b></span>
                 </div>
                 <div class="assinaturas">
                     <span>Assinatura do cliente</span>

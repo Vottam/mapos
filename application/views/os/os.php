@@ -33,23 +33,53 @@ $dataAbreviada = static function (?string $data): string {
     return $formatada !== '' ? substr($formatada, 0, 6) . substr($formatada, 8) : '';
 };
 
-// Celula de equipamento com truncamento visual e tooltip com o valor integral.
+// A regra de "promessa vencida" NÃO mora mais aqui. Ela estava implementada nesta
+// view, comparando apenas a data prometida com a data de hoje, e por isso marcava
+// como atrasada uma OS já encerrada — o defeito da OS 1296, que está `Sem Conserto`
+// com o compromisso cumprido e registrado como "em_dia". A regra agora é canônica
+// e vive em `osPromessaVencida()` (application/helpers/os_helper.php), delegada a
+// `Os_encerramento_operacional::promessaVencida()`, que considera o estado terminal
+// da OS e o encerramento do compromisso.
+
+$hojeListagem = (string) (isset($hoje) && is_string($hoje) ? $hoje : '');
+
+// Celula de equipamento com truncamento visual. O valor integral fica disponível
+// no title (mouse) E no aria-label (teclado e leitor de tela): a truncagem nunca
+// esconde informação essencial por trás de um mecanismo só de mouse.
 $equipamentoCelula = static function (?string $valor): HtmlSeguro {
     $texto = $valor ?: '—';
-    return new HtmlSeguro('<span class="os-col-equipamento" title="' . e($texto) . '">' . e($texto) . '</span>');
+    return new HtmlSeguro('<span class="os-col-equipamento" title="' . e($texto) . '" aria-label="' . e($texto) . '">' . e($texto) . '</span>');
 };
 
 $colunas = [
-    ['id' => 'idOs', 'key' => 'idOs', 'label' => 'Nº', 'selector_label' => 'Nº', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'always_visible' => true],
-    ['id' => 'cliente', 'label' => 'Cliente', 'selector_label' => 'Cliente', 'class' => 'os-col-cliente', 'default_visible' => true, 'render' => fn ($o) => $o->nomeCliente !== null
-        ? component('link', ['label' => nomeClienteExibicao($o->nomeCliente), 'href' => $osUrl('clientes/visualizar/' . $o->clientes_id), 'class' => 'font-medium', 'attrs' => ['title' => nomeClienteExibicao($o->nomeCliente)]])
-        : 'Cliente removido'],
+    ['id' => 'idOs', 'key' => 'idOs', 'label' => 'Nº', 'selector_label' => 'Nº', 'class' => 'os-col-id', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'always_visible' => true],
+    // Coluna priorizada na distribuição horizontal. Quando o nome ainda assim for
+    // truncado, o conteúdo integral permanece acessível por title E por aria-label,
+    // sem depender exclusivamente do mouse.
+    ['id' => 'cliente', 'label' => 'Cliente', 'selector_label' => 'Cliente', 'class' => 'os-col-cliente', 'default_visible' => true, 'render' => static function ($o) use ($osUrl) {
+        if ($o->nomeCliente === null) {
+            return 'Cliente removido';
+        }
+        // CUSTOMER_COLUMN (2026-12-27): exibição limitada a 40 caracteres visíveis
+        // (com reticências); o nome integral fica no title/aria-label. A truncagem
+        // é exclusivamente visual — busca, ordenação e relatórios seguem no nome
+        // completo armazenado.
+        $nomeIntegral = nomeClienteExibicao($o->nomeCliente);
+        $nomeVisivel = osNomeClienteListagem($nomeIntegral, 40);
+
+        return component('link', [
+            'label' => $nomeVisivel,
+            'href' => $osUrl('clientes/visualizar/' . $o->clientes_id),
+            'class' => 'font-medium',
+            'attrs' => ['title' => $nomeIntegral, 'aria-label' => 'Cliente ' . $nomeIntegral],
+        ]);
+    }],
     ['id' => 'tipo', 'label' => 'Tipo', 'selector_label' => 'Tipo', 'class' => 'os-col-tipo', 'default_visible' => true, 'render' => fn ($o) => $equipamentoCelula($o->equipamento_tipo)],
     ['id' => 'marca', 'label' => 'Marca', 'selector_label' => 'Marca', 'class' => 'os-col-marca', 'default_visible' => true, 'render' => fn ($o) => $equipamentoCelula($o->equipamento_marca)],
     ['id' => 'modelo', 'label' => 'Modelo', 'selector_label' => 'Modelo', 'class' => 'os-col-modelo', 'default_visible' => true, 'render' => fn ($o) => $equipamentoCelula($o->equipamento_modelo)],
     ['id' => 'responsavel', 'key' => 'responsavel', 'label' => 'Responsável', 'selector_label' => 'Responsável', 'class' => 'os-col-responsavel', 'nowrap' => true, 'default_visible' => false],
-    ['id' => 'data_inicial', 'label' => 'Data Inicial', 'selector_label' => 'Data Inicial', 'class' => 'os-col-data', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => fn ($o) => $dataAbreviada($o->dataInicial)],
-    ['id' => 'data_final', 'label' => 'Data Final', 'selector_label' => 'Data Final', 'class' => 'os-col-data', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => fn ($o) => $dataAbreviada($o->dataFinal)],
+    ['id' => 'data_inicial', 'label' => 'Data Inicial', 'selector_label' => 'Data Inicial', 'class' => 'os-col-data-inicial', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => fn ($o) => $dataAbreviada($o->dataInicial)],
+    ['id' => 'data_prometida', 'label' => 'Data Prometida', 'selector_label' => 'Data Prometida', 'class' => 'os-col-data-prometida', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => fn ($o) => osCelulaDataPrometida($o->compromisso_vigente ?? null, $o, osPromessaVencida($o->compromisso_vigente ?? null, $o, $hojeListagem ?? ''))],
     ['id' => 'vencimento_garantia', 'label' => 'Venc. Garantia', 'selector_label' => 'Venc. Garantia', 'class' => 'os-col-garantia', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => static function ($o) use ($dataAbreviada) {
         if (($o->garantia_modelo ?? null) === 'por_item') {
             $pill = garantiaPillPorItem($o->dataEntrega ?? null, $o->vencimento_geral ?? null);
@@ -78,7 +108,7 @@ $colunas = [
                 'attrs' => $attrs,
             ]);
         }
-        $pill = osGarantiaPill($o->dataFinal ?? null, $o->garantia ?? null, null, $o->status ?? null, $o->dataEntrega ?? null);
+        $pill = osGarantiaPill($o->dataFinal ?? null, $o->garantia ?? null, null, $o->status ?? null, $o->dataEntrega ?? null, $o->status_legado_original ?? null);
         $label = $pill['label'];
         if ($label === 'Sem garantia') {
             $pill['label'] = 'Sem gar.';
@@ -89,40 +119,50 @@ $colunas = [
         }
         return component('pill-status', $pill);
     }],
-    ['id' => 'valor_total', 'label' => 'Valor Total', 'selector_label' => 'Valor Total', 'class' => 'os-col-financeiro', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => fn ($o) => dinheiro((float) $o->total)],
-    ['id' => 'desconto', 'label' => 'Desconto', 'selector_label' => 'Desconto', 'class' => 'os-col-financeiro', 'align' => 'right', 'nowrap' => true, 'default_visible' => false, 'render' => fn ($o) => dinheiro((float) ($o->desconto ?? 0))],
-    ['id' => 'valor_com_desconto', 'label' => 'Valor c/ Desconto', 'selector_label' => 'Valor c/ Desconto', 'class' => 'os-col-financeiro', 'align' => 'right', 'nowrap' => true, 'default_visible' => false, 'render' => fn ($o) => (float) ($o->valor_desconto ?? 0) > 0 ? dinheiro((float) $o->valor_desconto) : '—'],
-    ['id' => 'vt_faturado', 'label' => 'V.T. Faturado', 'selector_label' => 'V.T. Faturado', 'class' => 'os-col-financeiro', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => static function ($o) {
-        if ((int) $o->faturado !== 1) {
+    ['id' => 'valor_total', 'label' => 'Valor Total', 'selector_label' => 'Valor Total', 'class' => 'os-col-financeiro os-col-valor-total', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => fn ($o) => dinheiro((float) $o->total)],
+    ['id' => 'desconto', 'label' => 'Desconto', 'selector_label' => 'Desconto', 'class' => 'os-col-financeiro os-col-desconto', 'align' => 'right', 'nowrap' => true, 'default_visible' => false, 'render' => fn ($o) => dinheiro((float) ($o->desconto ?? 0))],
+    ['id' => 'valor_com_desconto', 'label' => 'Valor c/ Desconto', 'selector_label' => 'Valor c/ Desconto', 'class' => 'os-col-financeiro os-col-valor-com-desconto', 'align' => 'right', 'nowrap' => true, 'default_visible' => false, 'render' => fn ($o) => (float) ($o->valor_desconto ?? 0) > 0 ? dinheiro((float) $o->valor_desconto) : '—'],
+    ['id' => 'vt_faturado', 'label' => 'V.T. Faturado', 'selector_label' => 'V.T. Faturado', 'class' => 'os-col-financeiro os-col-vt-faturado', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => static function ($o) {
+        if (! osEstaFaturada($o)) {
             return component('pill-status', ['label' => 'Sem faturamento', 'variant' => 'neutral', 'dot' => false, 'class' => 'os-financial-pill']);
         }
-        return dinheiro((float) ($o->vtFaturado ?? 0));
+        return dinheiro((float) ($o->vtFaturado ?? ($o->valor_faturado_real ?? 0)));
     }],
-    ['id' => 'valor_liquido', 'label' => 'Valor Líquido', 'selector_label' => 'Valor Líquido', 'class' => 'os-col-financeiro', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => static function ($o) {
+    ['id' => 'valor_liquido', 'label' => 'Valor Líquido', 'selector_label' => 'Valor Líquido', 'class' => 'os-col-financeiro os-col-valor-liquido', 'align' => 'right', 'nowrap' => true, 'default_visible' => true, 'render' => static function ($o) {
         $valor = dinheiro((float) ($o->valorLiquido ?? 0));
-        return component('pill-status', ['label' => $valor, 'variant' => (int) $o->faturado === 1 ? 'success' : 'neutral', 'dot' => false, 'class' => 'os-financial-pill']);
+        return component('pill-status', ['label' => $valor, 'variant' => osEstaFaturada($o) ? 'success' : 'neutral', 'dot' => false, 'class' => 'os-financial-pill']);
     }],
-    ['id' => 'status', 'label' => 'Status', 'selector_label' => 'Status', 'class' => 'os-col-status', 'nowrap' => true, 'default_visible' => true, 'render' => fn ($o) => component('pill-status', osStatusListPill($o->status))],
+    ['id' => 'status', 'label' => 'Status', 'selector_label' => 'Status', 'class' => 'os-col-status', 'nowrap' => true, 'default_visible' => true, 'render' => fn ($o) => component('pill-status', osStatusListPill($o->status, (int) ($o->revisao_status_pendente ?? 0) === 1))],
+    // UX-04: Nova coluna informativa ENTREGA, imediatamente após STATUS e antes de AÇÕES.
+    ['id' => 'entrega', 'label' => 'Entrega', 'selector_label' => 'Entrega', 'class' => 'os-col-entrega', 'align' => 'center', 'nowrap' => true, 'default_visible' => true, 'render' => static function ($o) {
+        $entrega = osSituacaoEntrega($o);
+        if ($entrega['entregue'] && ! $entrega['legado_sem_data']) {
+            $titulo = $entrega['tooltip'];
+            return new HtmlSeguro(
+                '<span class="os-entrega-indicador os-entrega-indicador--entregue" title="' . e($titulo) . '" aria-label="' . e($titulo) . '">'
+                . icon('check', ['class' => 'size-4', 'label' => $titulo])
+                . '</span>'
+            );
+        }
+        if ($entrega['entregue'] && $entrega['legado_sem_data']) {
+            $titulo = $entrega['tooltip'];
+            return new HtmlSeguro(
+                '<span class="os-entrega-indicador os-entrega-indicador--legado" title="' . e($titulo) . '" aria-label="' . e($titulo) . '">'
+                . icon('check', ['class' => 'size-4', 'label' => $titulo])
+                . '</span>'
+            );
+        }
+        return new HtmlSeguro('<span class="os-entrega-indicador os-entrega-indicador--pendente" title="Não entregue" aria-label="Não entregue">—</span>');
+    }],
+    // UX-01: Coluna Ações simplificada — somente Visualizar (olho) e Editar (lápis).
     ['id' => 'acoes', 'label' => 'Ações', 'selector_label' => 'Ações', 'align' => 'right', 'nowrap' => true, 'class' => 'os-acoes-cell', 'default_visible' => true, 'always_visible' => true, 'render' => function ($o) use ($pode, $controle_editos, $osUrl) {
         $numero = 'OS ' . $o->idOs;
         $editavel = osEditavel($o, $pode['editar'], $controle_editos);
         $acoes = [
             component('button', ['label' => 'Ver ' . $numero, 'icon' => 'eye', 'icon_only' => true, 'variant' => 'ghost', 'size' => 'sm', 'href' => $osUrl('os/visualizar/' . $o->idOs)]),
-            component('button', ['label' => 'Imprimir A4 ' . $numero, 'icon' => 'printer', 'icon_only' => true, 'variant' => 'ghost', 'size' => 'sm', 'href' => $osUrl('os/imprimir/' . $o->idOs), 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]),
-            component('button', ['label' => 'Imprimir térmica ' . $numero, 'icon' => 'receipt', 'icon_only' => true, 'variant' => 'ghost', 'size' => 'sm', 'href' => $osUrl('os/imprimirTermica/' . $o->idOs), 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]),
-            component('button', ['label' => 'Etiqueta 40x25 ' . $numero, 'icon' => 'barcode', 'icon_only' => true, 'variant' => 'ghost', 'size' => 'sm', 'href' => $osUrl('os/imprimirEtiqueta/' . $o->idOs), 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]),
         ];
         if ($editavel) {
             $acoes[] = component('button', ['label' => 'Editar ' . $numero, 'icon' => 'pencil', 'icon_only' => true, 'variant' => 'ghost', 'size' => 'sm', 'href' => $osUrl('os/editar/' . $o->idOs)]);
-        }
-        // Como na v4: excluir exige dOs e uma OS que ainda pode ser editada.
-        if ($pode['excluir'] && $editavel) {
-            $acoes[] = component('button', ['label' => 'Excluir ' . $numero, 'icon' => 'trash-2', 'icon_only' => true, 'variant' => 'ghost', 'size' => 'sm', 'class' => 'hover:text-danger-ink', 'attrs' => [
-                'data-modal-abrir' => 'excluir-os',
-                'data-valor-id' => (string) $o->idOs,
-                'data-valor-numero' => (string) $o->idOs,
-                'data-valor-cliente' => nomeClienteExibicao($o->nomeCliente ?? 'cliente removido'),
-            ]]);
         }
 
         return $acoes;
@@ -154,13 +194,21 @@ $resumo = ($total === 1 ? '1 ordem de serviço' : number_format($total, 0, ',', 
     . ($temFiltro ? ($total === 1 ? ' encontrada' : ' encontradas') . ' com os filtros' : '')
     . ($status_ocultos ? ' nos status marcados em Configurações' : '');
 ?>
-<div class="os-listagem flex flex-col gap-4 pt-2 pb-8" <?= js_module('os/colunas') ?> data-os-coluna-ids="<?= e(json_encode($colunaIds, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) ?>" data-os-colunas-padrao="<?= e(json_encode($colunasPadrao, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) ?>" data-os-storage-key="mapos:v5:os:listagem:colunas:v2">
-    <header>
-        <h1 class="font-display text-heading-xl text-text">Ordens de serviço</h1>
-        <p class="text-caption text-muted" aria-live="polite"><?= e($resumo) ?></p>
+<div class="os-listagem flex flex-col gap-4 pt-2 pb-8" <?= js_module('os/colunas') ?> data-os-coluna-ids="<?= e(json_encode($colunaIds, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) ?>" data-os-colunas-padrao="<?= e(json_encode($colunasPadrao, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) ?>" data-os-colunas-novas="<?= e(json_encode(['entrega'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) ?>" data-os-storage-key="mapos:v5:os:listagem:colunas:v2">
+    <header class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+            <h1 class="font-display text-heading-xl text-text">Ordens de serviço</h1>
+            <p class="text-caption text-muted" aria-live="polite"><?= e($resumo) ?></p>
+        </div>
+        <?php $pendentesRevisao = (int) ($pendentes_revisao_status ?? 0); if ($pendentesRevisao > 0) { ?>
+            <div class="flex items-center gap-2 rounded-lg border border-warning-ink/30 bg-warning-soft px-3 py-1.5 text-caption text-text" role="status">
+                <span><?= $pendentesRevisao === 1 ? '1 OS legada aguarda revisão de status operacional' : e($pendentesRevisao . ' OS legadas aguardam revisão de status operacional') ?></span>
+                <a href="<?= e($osUrl('os?revisao=pendente')) ?>" class="font-semibold underline">Revisar</a>
+            </div>
+        <?php } ?>
     </header>
 
-    <form method="get" action="<?= e($osUrl('os')) ?>" role="search" aria-label="Filtrar ordens de serviço" class="grid items-end gap-3 rounded-xl border border-border bg-surface p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_12rem_10rem_10rem_auto]">
+    <form method="get" action="<?= e($osUrl('os')) ?>" role="search" aria-label="Filtrar ordens de serviço" class="os-filtros-form grid items-end gap-2.5 rounded-xl border border-border bg-surface p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.45fr)_minmax(8.5rem,1fr)_minmax(7rem,0.75fr)_minmax(8.5rem,0.9fr)_minmax(8.5rem,0.85fr)_minmax(8.5rem,0.85fr)_auto]">
         <?= component('input', [
             'name' => 'pesquisa',
             'label' => 'Buscar',
@@ -173,18 +221,32 @@ $resumo = ($total === 1 ? '1 ordem de serviço' : number_format($total, 0, ',', 
             'name' => 'status',
             'label' => 'Status',
             'placeholder' => 'Todos',
-            'options' => ['andamento' => 'Em andamento (todos)', 'orcamento' => 'Orçamento e negociação'] + array_combine(array_keys(OS_STATUS_VARIANTES), array_keys(OS_STATUS_VARIANTES)),
-            'selected' => $filtros['status'] ?? null,
+            'options' => ['andamento' => 'Em andamento (todos)', 'orcamento' => 'Orçamento', 'revisao' => 'Legados em revisão'] + osStatusOperacionaisOpcoes(),
+            'selected' => $filtros['revisao'] ?? ($filtros['status'] ?? null),
+        ]) ?>
+        <?= component('select', [
+            'name' => 'entrega',
+            'label' => 'Entrega',
+            'placeholder' => 'Todos',
+            'options' => ['entregues' => 'Entregues', 'nao_entregues' => 'Não entregues'],
+            'selected' => $filtros['entrega'] ?? null,
+        ]) ?>
+        <?= component('select', [
+            'name' => 'faturamento',
+            'label' => 'Faturamento',
+            'placeholder' => 'Todos',
+            'options' => ['faturados' => 'Faturados', 'sem_faturamento' => 'Sem faturamento'],
+            'selected' => $filtros['faturamento'] ?? null,
         ]) ?>
         <?= component('input', [
             'name' => 'de',
-            'label' => 'Entrada a partir de',
+            'label' => 'Entrada de',
             'type' => 'date',
             'value' => $filtros['de'] ?? null,
         ]) ?>
         <?= component('input', [
             'name' => 'ate',
-            'label' => 'Entrega até',
+            'label' => 'Entrada até',
             'type' => 'date',
             'value' => $filtros['ate'] ?? null,
         ]) ?>
@@ -233,25 +295,3 @@ $resumo = ($total === 1 ? '1 ordem de serviço' : number_format($total, 0, ',', 
 
     <?= component('pagination', $paginacao) ?>
 </div>
-
-<?php if ($pode['excluir']) { ?>
-    <form id="form-excluir-os" method="post" action="<?= e($osUrl('os/excluir') . listagemQuery($filtros)) ?>" hidden>
-        <input type="hidden" name="<?= e($this->security->get_csrf_token_name()) ?>" value="<?= e($this->security->get_csrf_hash()) ?>">
-        <input type="hidden" name="id" value="" data-modal-de="excluir-os" data-modal-valor="id">
-    </form>
-    <?= component('modal-confirm', [
-        'id' => 'excluir-os',
-        'title' => 'Excluir OS?',
-        // Nº e cliente entram pelo modal.js (textContent) a partir do
-        // data-valor-* do botão da linha; aqui só os marcadores vazios.
-        'message' => [
-            'A OS ',
-            new HtmlSeguro('<strong class="font-semibold text-text" data-modal-valor="numero"></strong>'),
-            ' de ',
-            new HtmlSeguro('<strong class="font-semibold text-text" data-modal-valor="cliente"></strong>'),
-            ' será removida com os produtos, serviços, anexos e anotações. O estoque dos produtos volta e a fatura, se houver, é excluída. Essa ação não pode ser desfeita.',
-        ],
-        'confirm_label' => 'Excluir',
-        'confirm_attrs' => ['form' => 'form-excluir-os'],
-    ]) ?>
-<?php } ?>

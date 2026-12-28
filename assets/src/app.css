@@ -214,6 +214,130 @@
 }
 
 /*
+ * HOM-12 — o status de uma OS urgente não se perde: ele continua desenhado na BORDA do
+ * evento, enquanto o fundo magenta carrega a urgência. `evento-status-*` é só contorno,
+ * então nenhuma cor de status existente é modificada (a restrição da homologação).
+ */
+.painel-agenda .evento-status-success { border-color: var(--color-success); }
+.painel-agenda .evento-status-info { border-color: var(--color-info); }
+.painel-agenda .evento-status-warning { border-color: var(--color-warning); }
+.painel-agenda .evento-status-danger { border-color: var(--color-danger); }
+.painel-agenda .evento-status-azulescuro { border-color: var(--color-azulescuro); }
+.painel-agenda .evento-status-roxo { border-color: var(--color-roxo); }
+
+/*
+ * HOM-12/HOM-15 — urgência no calendário mensal, na agenda em lista e no resumo
+ * do dia. É a MESMA identidade das demais variantes (fundo soft, borda e texto
+ * ink), só que na cor própria da urgência: as OS 1296/1302 apareciam em verde
+ * porque a cor vinha exclusivamente do status.
+ *
+ * A marcação de urgência não apaga o atraso: o texto do evento continua levando o
+ * sufixo "· ATRASADO" vindo do helper, e o ponto de cor abaixo é redundância — a
+ * informação nunca depende só dela.
+ */
+.painel-agenda .evento-urgencia {
+  --fc-event-bg-color: var(--color-urgencia-soft);
+  --fc-event-border-color: var(--color-urgencia);
+  --fc-event-text-color: var(--color-urgencia-ink);
+  color: var(--color-urgencia-ink);
+  font-weight: 600;
+}
+
+/*
+ * Prioridade visual das urgências na agenda operacional: o dia que tem OS urgente
+ * recebe o marcador no cabeçalho, para o operador localizar a urgência antes de
+ * abrir o dia. Vale no monthly grid e na lista.
+ */
+.painel-agenda .fc-daygrid-day-urgencia .fc-daygrid-day-number::after {
+  content: "";
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-inline-start: 0.3rem;
+  border-radius: 9999px;
+  background: var(--color-urgencia);
+}
+
+.painel-agenda .fc-list-event-urgencia td.fc-list-event-time,
+.painel-agenda .fc-list-event-urgencia .fc-list-event-dot {
+  color: var(--color-urgencia-ink);
+  border-color: var(--color-urgencia);
+}
+
+/*
+ * HOM-15 — célula "Data Prometida" da listagem de OS: fundo rosa suave, texto
+ * magenta e raio. A célula inteira é o destaque (não só a etiqueta), sem coluna
+ * nova e sem duplicar o pill de status. Atraso continua vindo do texto do
+ * rótulo, então urgente + atrasado permanece legível nos dois sentidos.
+ */
+/* Célula Data Prometida — contrato visual definitivo da urgência.
+ *
+ * HISTÓRICO QUE IMPORTA: a versão anterior desta regra nasceu como
+ * "UX-03 / fix OS 1296" e apenas CONTEVE o sintoma visualmente, com
+ * `flex-wrap: wrap` para o texto "atrasada" quebrar dentro da célula. A causa
+ * raiz permaneceu intacta, e o proprietário voltou a ver a OS 1296 marcada como
+ * atrasada na homologação seguinte — o atraso era falso, porque a OS está
+ * `Sem Conserto` com o compromisso cumprido e registrado como "em_dia".
+ *
+ * Agora a causa raiz está corrigida em `Os_encerramento_operacional` e
+ * `osPromessaVencida()`. E, por determinação expressa do proprietário (§10), na
+ * listagem geral a urgência é identificada pelo RAIO e pela cor MAGENTA: o texto
+ * visível "atrasada" foi removido da célula compacta. Raio e data ficam na MESMA
+ * linha (`flex-wrap: nowrap`), sem aumentar a altura da linha e sem invadir a
+ * coluna vizinha. A informação de atraso continua no tooltip acessível, nos
+ * detalhes da OS, no histórico de compromissos e nos indicadores da agenda. */
+.os-data-prometida-wrap {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.os-data-prometida-urgente {
+  display: inline-flex;
+  /* `nowrap` é o que garante raio e data na mesma linha. Com `wrap` a célula
+   * crescia para duas linhas sempre que havia indicação adicional. */
+  flex-wrap: nowrap;
+  align-items: center;
+  /* Medido: com `nowrap`, gap de 0.1875rem e padding de 0.1875rem o badge excedia
+   * a célula em 4,6px e invadia a coluna Venc. Garantia — violando o requisito
+   * "não invadir a coluna adjacente". Estes valores foram medidos até caber. */
+  gap: 0 0.0625rem;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border-radius: 0.25rem;
+  background-color: var(--mapos-urgencia-soft);
+  color: var(--mapos-urgencia-ink);
+  font-weight: 600;
+  /* Pill compacto: a altura da linha da tabela não pode crescer por causa da
+   * urgência. A identidade magenta e o raio permanecem integralmente. */
+  padding: 0.0625rem 0.0625rem;
+  border: 1px solid var(--color-urgencia);
+  line-height: 1.15;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.os-data-prometida-urgente svg {
+  flex-shrink: 0;
+  width: 0.65rem;
+  height: 0.65rem;
+  color: var(--mapos-urgencia-ink);
+}
+
+.os-data-prometida-valor {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* A classe `.os-data-prometida-atraso` foi REMOVIDA junto com o texto visível
+ * "atrasada" do badge, por determinação do proprietário (§10). Nenhuma regra global
+ * de tipografia foi alterada, e nenhuma cor da agenda foi tocada: a informação real
+ * de atraso segue disponível no tooltip da célula, nos detalhes da OS, no histórico
+ * de compromissos e nos indicadores visuais da agenda. */
+
+/*
  * Valores ocultos no painel (#3022): o botão de olho põe data-valores="ocultos"
  * no <html>. O dinheiro (data-valor-sensivel) fica transparente, sem seleção, e
  * pontos ocupam o lugar; o gráfico do balanço dá lugar a um aviso. Os dois
@@ -263,3 +387,87 @@ html[data-valores="ocultos"] .painel-valores-aviso {
 }
 
 
+
+/*
+ * Grade do calendário do modal de conflito de promessa (os/compromisso-conflito).
+ *
+ * Por que existe em CSS próprio, além do utilitário Tailwind: o módulo monta a
+ * grade em runtime com `grid grid-cols-7`. Se o bundle commitado ficar para trás
+ * de qualquer edição do JS, a classe `grid-cols-7` desaparece do CSS servido e o
+ * mês inteiro cai em UMA coluna vertical de 31 linhas — foi exatamente o que o
+ * proprietário fotografou. A regra escopada no container do próprio componente é
+ * a garantia de layout independente do build, e o utilitário continua lá para o
+ * caso geral. Nada aqui redefine espaçamento de outras telas.
+ */
+.calendario-conflito-grade {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.25rem;
+  align-items: stretch;
+}
+
+.calendario-conflito-cabecalho {
+  display: block;
+  text-align: center;
+  font-size: 0.75rem;
+  line-height: 1.1rem;
+  font-weight: 500;
+  color: var(--color-muted, #6b7280);
+  padding: 0.25rem 0;
+}
+
+.calendario-conflito-vazio {
+  display: block;
+}
+
+.calendario-conflito-dia {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.125rem;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.125rem;
+  cursor: pointer;
+}
+
+.calendario-conflito-dia[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+.calendario-conflito-dia-numero {
+  display: block;
+  text-align: center;
+  font-size: 0.75rem;
+  line-height: 1.1rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.calendario-conflito-dia-rotulo {
+  display: block;
+  text-align: center;
+  font-size: 0.625rem;
+  line-height: 1.05rem;
+  overflow-wrap: anywhere;
+  color: var(--color-muted, #6b7280);
+}
+
+/* Sem o utilitário do bundle, o foco visível continua existindo (WCAG 2.4.7). */
+.calendario-conflito-dia:focus-visible {
+  outline: 3px solid var(--color-ring, #2563eb);
+  outline-offset: 1px;
+}
+
+/* Celular: rótulo de uma linha, dia quadrado, sem estourar o dialog. */
+@media (max-width: 480px) {
+  .calendario-conflito-dia {
+    min-height: 2.25rem;
+    padding: 0.125rem 0.0625rem;
+  }
+
+  .calendario-conflito-dia-rotulo {
+    font-size: 0.5625rem;
+    line-height: 0.875rem;
+  }
+}

@@ -60,7 +60,7 @@ $garantiaAte = ($result->garantia_modelo ?? null) === 'por_item'
                                             </td>
 
                                             <td>
-                                                <b>DATA FINAL: </b><?php echo $result->dataFinal ? date('d/m/Y', strtotime($result->dataFinal)) : ''; ?>
+                                                <b>DATA PROMETIDA: </b><?php echo $result->dataFinal ? date('d/m/Y', strtotime($result->dataFinal)) : 'Sem data'; ?>
                                             </td>
 
                                             <?php if (($result->garantia_modelo ?? null) === 'por_item') { ?>
@@ -72,7 +72,7 @@ $garantiaAte = ($result->garantia_modelo ?? null) === 'por_item'
                                                     <?php } ?>
                                                 </td>
                                                 <td>
-                                                    <b><?php if ($result->status == 'Finalizado' || $result->status == 'Entregue') { ?> VENC. DA GARANTIA: </b><?php echo $garantiaAte ? date('d/m/Y', strtotime($garantiaAte)) : ''; ?><?php } ?>
+                                                    <b><?php if (! empty($garantiaAte)) { ?> VENC. DA GARANTIA: </b><?php echo $garantiaAte ? date('d/m/Y', strtotime($garantiaAte)) : ''; ?><?php } ?>
                                                 </td>
                                             <?php } ?>
                                         </tr>

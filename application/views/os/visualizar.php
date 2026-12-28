@@ -21,12 +21,16 @@
  * @var bool        $controle_estoque
  * @var array<string, string> $gateways
  * @var object|null  $equipamento
+ * @var string|null  $promessa_exibicao_rotulo rótulo canônico calculado por dadosDaTela()
  * @var list<object> $equipamentosDaOs
  */
 $idOs = (int) $os->idOs;
 $equipamentosDaOs = $equipamentosDaOs ?? [];
 $equipamento = $equipamento ?? null;
-$fechada = (int) $os->faturado === 1 || $os->status === 'Faturado' || $os->status === 'Cancelado';
+$faturamentoSituacao = $faturamento_situacao ?? osSituacaoFaturamento($os);
+$entregaSituacao = $entrega_situacao ?? osSituacaoEntrega($os);
+$revisaoStatus = $revisao_status ?? ['pendente' => false, 'motivo' => '', 'status_legado_original' => '', 'revisao_faturamento_pendente' => false];
+$fechada = ! empty($faturamentoSituacao['faturado']) || $os->status === 'Cancelado';
 $caixa = 'rounded-xl border border-border bg-surface p-4 sm:p-6';
 $campos = static fn (array $itens) => array_filter($itens, static fn ($valor) => $valor !== null && $valor !== '');
 $pathUrl = static fn (string $url): string => (string) (parse_url($url, PHP_URL_PATH) ?: $url);
@@ -42,7 +46,14 @@ $dados = $campos([
     'Contato' => trim(implode(' · ', array_filter([$os->celular_cliente, $os->telefone_cliente]))),
     'Técnico responsável' => $os->nome,
     'Entrada' => dataBr($os->dataInicial),
-    'Previsão de entrega' => dataBr($os->dataFinal),
+    // §7/§8: a visualização mostra a PROMESSA CANÔNICA, não a coluna legada — a mesma
+    // precedência da listagem e do formulário (vigente; em OS encerrada, a última
+    // promessa histórica). Antes esta linha trazia outro nome para a mesma data, e a
+    // mesma data aparecia com rótulos diferentes conforme a tela — a duplicidade verbal
+    // que a missão eliminou. `promessa_exibicao_rotulo` vem de dadosDaTela(), já
+    // calculado uma única vez pelo controller. (Não escrever o rótulo antigo aqui: o
+    // contrato de superfície varre o texto da fonte, inclusive comentários.)
+    'Data prometida' => $promessa_exibicao_rotulo ?? osRotuloPromessa(null, $os),
     'Garantia' => ($os->garantia_modelo ?? null) === 'por_item'
         ? 'Por item'
         : ((int) $os->garantia > 0 ? (int) $os->garantia . ' dias' . ($garantia_ate ? ', até ' . dataBr($garantia_ate) : '') : null),
@@ -70,7 +81,23 @@ $textos = [
         <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-3">
                 <h1 class="font-display text-heading-xl text-text"><?= e('OS #' . $idOs) ?></h1>
-                <?= component('pill-status', osStatusPill($os->status)) ?>
+                <?= component('pill-status', osStatusPill($os->status, ! empty($revisaoStatus['pendente']))) ?>
+                <?= component('pill-status', [
+                    'label' => $faturamentoSituacao['faturado']
+                        ? ($faturamentoSituacao['rotulo'] . ' · ' . dinheiro((float) $faturamentoSituacao['valor_faturado']))
+                        : 'Sem faturamento',
+                    'variant' => $faturamentoSituacao['faturado'] ? 'roxo' : 'neutral',
+                    'dot' => false,
+                    'attrs' => ['title' => 'Situação financeira real (independente do status operacional)'],
+                ]) ?>
+                <?= component('pill-status', [
+                    'label' => $entregaSituacao['entregue']
+                        ? ($entregaSituacao['legado_sem_data'] ? 'Entregue (legado s/ data)' : 'Entregue em ' . $entregaSituacao['data_br'])
+                        : 'Não entregue',
+                    'variant' => $entregaSituacao['entregue'] ? ($entregaSituacao['legado_sem_data'] ? 'info' : 'success') : 'neutral',
+                    'dot' => false,
+                    'attrs' => ['title' => $entregaSituacao['tooltip']],
+                ]) ?>
             </div>
             <p class="text-caption [overflow-wrap:anywhere] text-muted"><?= e($os->nomeCliente . ' · Técnico: ' . $os->nome) ?></p>
         </div>
@@ -83,6 +110,16 @@ $textos = [
             <?php } ?>
             <?php if ($pode['faturar']) { ?>
                 <?= component('button', ['label' => 'Faturar', 'icon' => 'circle-dollar-sign', 'variant' => 'outline', 'attrs' => ['data-modal-abrir' => 'faturar-os']]) ?>
+            <?php } ?>
+            <?php if (! empty($pode['entregar'])) { ?>
+                <?= component('button', ['label' => 'Entregar', 'icon' => 'circle-check', 'variant' => 'outline', 'attrs' => ['data-modal-abrir' => 'entregar-os']]) ?>
+            <?php } elseif (! empty($pode['corrigir_entrega'])) { ?>
+                <?= component('button', ['label' => 'Entregue (legado s/ data)', 'icon' => 'circle-check', 'variant' => 'outline', 'attrs' => ['data-modal-abrir' => 'corrigir-entrega-legada']]) ?>
+            <?php } elseif ($entregaSituacao['entregue']) { ?>
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-success-soft px-3 py-1.5 text-caption font-semibold text-success-ink" data-os-entregue-indicador="1">
+                    <?= icon('check', ['class' => 'size-4', 'label' => 'Entregue']) ?>
+                    <?= e('Entregue em ' . $entregaSituacao['data_br']) ?>
+                </span>
             <?php } ?>
             <?= component('button', ['label' => 'Imprimir', 'icon' => 'printer', 'variant' => 'ghost', 'href' => site_url('os/imprimir/' . $idOs), 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]) ?>
             <?= component('button', ['label' => 'Etiqueta 40x25', 'icon' => 'barcode', 'variant' => 'ghost', 'href' => site_url('os/imprimirEtiqueta/' . $idOs), 'attrs' => ['target' => '_blank', 'rel' => 'noopener']]) ?>
@@ -123,6 +160,30 @@ $textos = [
             <?php } ?>
         </div>
     </header>
+    <?php if (! empty($revisaoStatus['pendente'])) { ?>
+        <div class="rounded-xl border border-warning-ink/30 bg-warning-soft p-4 text-body-md text-text">
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                    <p class="font-semibold">Revisão de status operacional necessária</p>
+                    <p class="mt-1 text-caption text-muted">
+                        Status legado original preservado: <strong><?= e($revisaoStatus['status_legado_original'] ?: $os->status) ?></strong> sem histórico conclusivo.
+                        <?= ! empty($revisaoStatus['revisao_faturamento_pendente']) ? ' Identificada ausência de faturamento real associado ao registro legado (nenhum lançamento foi fabricado).' : '' ?>
+                        Faturamento e entrega física permanecem preservados.
+                    </p>
+                </div>
+                <?php if (! empty($pode['editar'])) { ?>
+                    <div class="shrink-0">
+                        <?= component('button', ['label' => 'Regularizar status operacional', 'icon' => 'pencil', 'variant' => 'primary', 'size' => 'sm', 'href' => site_url('os/editar/' . $idOs)]) ?>
+                    </div>
+                <?php } ?>
+            </div>
+        </div>
+    <?php } elseif (! empty($revisaoStatus['revisao_faturamento_pendente'])) { ?>
+        <?= component('alert', [
+            'variant' => 'warning',
+            'message' => 'Inconsistência legada de faturamento identificada: não há lançamento financeiro real registrado para esta OS. Nenhum lançamento foi fabricado.',
+        ]) ?>
+    <?php } ?>
 
     <?php if ($fechada && ! $pode['editar']) { ?>
         <?= component('alert', ['variant' => 'info', 'message' => 'Esta OS está ' . ($os->status === 'Cancelado' ? 'cancelada' : 'faturada') . ': produtos, serviços, anexos, anotações e desconto não podem mais ser alterados.']) ?>
@@ -175,6 +236,11 @@ $textos = [
             <p class="mt-2 text-caption text-muted">Prazos por item; o vencimento geral é a maior data de vencimento entre os itens com prazo positivo.</p>
         </section>
         <?php } ?>
+
+        <section class="<?= e($caixa) ?>" aria-labelledby="secao-entrega-faturamento">
+            <h2 id="secao-entrega-faturamento" class="text-heading-sm text-text">Entrega física e faturamento</h2>
+            <div class="mt-3" data-os-parte="entrega"><?php $this->load->view('os/partes/entrega'); ?></div>
+        </section>
 
         <div class="grid gap-4 lg:grid-cols-3">
             <section class="<?= e($caixa) ?>" aria-labelledby="secao-dados">
@@ -329,6 +395,12 @@ $textos = [
             </section>
         <?php } ?>
         <div data-os-parte="anotacoes"><?php $this->load->view('os/partes/anotacoes'); ?></div>
+    <?php } elseif ($aba === 'compromissos') { ?>
+        <section class="<?= e($caixa) ?>" aria-labelledby="secao-compromissos">
+            <h2 id="secao-compromissos" class="text-heading-sm text-text">Compromissos de prazo</h2>
+            <p class="mt-1 text-caption text-muted">Data prometida, cumprimento técnico e retirada física são fatos separados. Alterar o prazo é sempre possível à oficina; o que exige registro fiel é a situação do contato — só "cliente concordou" conta como novo acordo.</p>
+            <div class="mt-4" data-os-parte="compromissos"><?php $this->load->view('os/partes/compromissos'); ?></div>
+        </section>
     <?php } else { ?>
         <section class="<?= e($caixa) ?>" aria-labelledby="secao-historico">
             <h2 id="secao-historico" class="text-heading-sm text-text">Histórico de status</h2>
@@ -395,8 +467,8 @@ foreach ($exclusoes as $tipo => [$rota, $titulo, $consequencia]) { ?>
             component('alert', [
                 'variant' => $totais['total'] > 0 ? 'info' : 'warning',
                 'message' => $totais['total'] > 0
-                    ? 'Será lançada uma receita de ' . dinheiro($totais['total']) . ($totais['desconto'] > 0 ? ' (' . dinheiro($totais['bruto']) . ' menos ' . dinheiro($totais['desconto']) . ' de desconto)' : '') . ' para ' . $os->nomeCliente . '. A OS passa a Faturado e não pode mais ser alterada.'
-                    : 'Adicione produtos ou serviços antes de faturar.',
+                    ? 'Será lançada uma receita de ' . dinheiro($totais['total']) . ($totais['desconto'] > 0 ? ' (' . dinheiro($totais['bruto']) . ' menos ' . dinheiro($totais['desconto']) . ' de desconto)' : '') . ' para ' . $os->nomeCliente . '. O status operacional atual (' . $os->status . ') e a entrega física permanecem inalterados.'
+                    : 'Esta OS está com valor R$ 0,00. Marque a confirmação abaixo para registrar o faturamento com valor zero sem alterar o status operacional (' . $os->status . ').',
             ]),
             new HtmlSeguro('<div class="mt-4 grid gap-4 sm:grid-cols-2">'),
             new HtmlSeguro('<div class="sm:col-span-2">'),
@@ -406,13 +478,80 @@ foreach ($exclusoes as $tipo => [$rota, $titulo, $consequencia]) { ?>
             component('select', ['name' => 'formaPgto', 'id' => 'fatura-forma', 'label' => 'Forma de pagamento', 'options' => array_combine(OS_FORMAS_PAGAMENTO, OS_FORMAS_PAGAMENTO), 'placeholder' => 'Escolha', 'required' => true, 'attrs' => ['form' => 'form-faturar', 'data-msg-vazio' => 'Escolha a forma de pagamento.']]),
             component('checkbox', ['name' => 'recebido', 'id' => 'fatura-recebido', 'label' => 'Já foi recebido', 'help' => 'Marca o lançamento como pago.', 'attrs' => ['form' => 'form-faturar', 'data-os-recebido' => 'fatura-recebimento']]),
             component('input', ['name' => 'recebimento', 'id' => 'fatura-recebimento', 'label' => 'Data do recebimento', 'type' => 'date', 'value' => date('Y-m-d'), 'disabled' => true, 'help' => 'Habilitada ao marcar "Já foi recebido".', 'attrs' => ['form' => 'form-faturar', 'data-msg-vazio' => 'Informe a data do recebimento.']]),
+            $totais['total'] == 0
+                ? component('checkbox', ['name' => 'permitir_valor_zero', 'id' => 'fatura-valor-zero', 'label' => 'Confirmar faturamento com valor R$ 0,00', 'help' => 'Registra o lançamento sem movimentação financeira positiva.', 'attrs' => ['form' => 'form-faturar', 'value' => '1']])
+                : null,
             new HtmlSeguro('<div class="sm:col-span-2">'),
             component('textarea', ['name' => 'observacoes', 'id' => 'fatura-observacoes', 'label' => 'Observações', 'rows' => 2, 'attrs' => ['form' => 'form-faturar']]),
             new HtmlSeguro('</div></div>'),
         ],
         'footer' => [
             component('button', ['label' => 'Cancelar', 'variant' => 'ghost', 'attrs' => ['data-modal-fechar' => true]]),
-            component('button', ['label' => 'Faturar', 'icon' => 'circle-dollar-sign', 'type' => 'submit', 'disabled' => $totais['total'] <= 0, 'attrs' => ['form' => 'form-faturar', 'data-rotulo-carregando' => 'Faturando…']]),
+            component('button', ['label' => 'Faturar', 'icon' => 'circle-dollar-sign', 'type' => 'submit', 'disabled' => false, 'attrs' => ['form' => 'form-faturar', 'data-rotulo-carregando' => 'Faturando…']]),
+        ],
+    ]) ?>
+<?php } ?>
+
+<?php if (! empty($pode['entregar'])) {
+    $statusNaoConclusivoEntrega = ! in_array((string) $os->status, ['Finalizado', 'Sem Conserto', 'Cancelado'], true);
+    ?>
+    <form id="form-entregar" method="post" action="<?= e(site_url('os/confirmarEntrega')) ?>" novalidate hidden data-os-acao="entregar">
+        <input type="hidden" name="<?= e($this->security->get_csrf_token_name()) ?>" value="<?= e($this->security->get_csrf_hash()) ?>">
+        <input type="hidden" name="idOs" value="<?= e($idOs) ?>">
+    </form>
+    <?= component('modal', [
+        'id' => 'entregar-os',
+        'title' => 'Confirmar entrega física — OS #' . $idOs,
+        'body' => [
+            component('alert', [
+                'variant' => $statusNaoConclusivoEntrega ? 'warning' : 'info',
+                'message' => $statusNaoConclusivoEntrega
+                    ? 'Atenção: esta OS está com status operacional "' . $os->status . '" (não conclusivo). Registrar a entrega física NÃO equivale a uma conclusão técnica e NÃO altera o status operacional.'
+                    : 'Confirma a entrega física do equipamento da OS #' . $idOs . ' para ' . $os->nomeCliente . ' em ' . date('d/m/Y') . '? O status operacional atual (' . $os->status . ') e a situação financeira permanecem inalterados.',
+            ]),
+            new HtmlSeguro('<div class="mt-4">'),
+            component('input', [
+                'name' => 'entrega_observacao',
+                'id' => 'entrega-observacao',
+                'label' => 'Observação da entrega (opcional)',
+                'placeholder' => 'Ex.: Equipamento retirado pelo titular',
+                'attrs' => ['form' => 'form-entregar', 'maxlength' => '255'],
+            ]),
+            new HtmlSeguro('</div>'),
+        ],
+        'footer' => [
+            component('button', ['label' => 'Cancelar', 'variant' => 'ghost', 'attrs' => ['data-modal-fechar' => true]]),
+            component('button', ['label' => 'Confirmar entrega', 'icon' => 'circle-check', 'type' => 'submit', 'attrs' => ['form' => 'form-entregar', 'data-rotulo-carregando' => 'Registrando…']]),
+        ],
+    ]) ?>
+<?php } ?>
+
+<?php if (! empty($pode['corrigir_entrega'])) { ?>
+    <form id="form-corrigir-entrega-legada" method="post" action="<?= e(site_url('os/corrigirEntregaLegada')) ?>" novalidate hidden data-os-acao="corrigir-entrega-legada">
+        <input type="hidden" name="<?= e($this->security->get_csrf_token_name()) ?>" value="<?= e($this->security->get_csrf_hash()) ?>">
+        <input type="hidden" name="idOs" value="<?= e($idOs) ?>">
+    </form>
+    <?= component('modal', [
+        'id' => 'corrigir-entrega-legada',
+        'title' => 'Registrar data efetiva da entrega legada — OS #' . $idOs,
+        'body' => [
+            component('alert', [
+                'variant' => 'info',
+                'message' => 'Esta OS possui indicação histórica de entrega sem data comprovada. Confirma registrar a data efetiva de hoje (' . date('d/m/Y') . ') pelo operador autenticado? O status operacional (' . $os->status . ') e o faturamento permanecem inalterados.',
+            ]),
+            new HtmlSeguro('<div class="mt-4">'),
+            component('input', [
+                'name' => 'entrega_observacao',
+                'id' => 'entrega-legada-observacao',
+                'label' => 'Observação (opcional)',
+                'placeholder' => 'Ex.: Regularização de data de entrega legada',
+                'attrs' => ['form' => 'form-corrigir-entrega-legada', 'maxlength' => '255'],
+            ]),
+            new HtmlSeguro('</div>'),
+        ],
+        'footer' => [
+            component('button', ['label' => 'Cancelar', 'variant' => 'ghost', 'attrs' => ['data-modal-fechar' => true]]),
+            component('button', ['label' => 'Registrar data efetiva', 'icon' => 'calendar-check', 'type' => 'submit', 'attrs' => ['form' => 'form-corrigir-entrega-legada', 'data-rotulo-carregando' => 'Registrando…']]),
         ],
     ]) ?>
 <?php } ?>

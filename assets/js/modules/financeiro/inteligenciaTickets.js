@@ -3,8 +3,8 @@
 // Desenha 3 gráficos Chart.js 4 ampliados a partir do page_data "inteligencia-dados"
 // e executa o simulador do advisor gerencial (apenas no cliente, sem alterar o banco).
 
-import { lerJson } from '../../lib/dados.js?v=fix-sidebar-install-final-20261031';
-import { carregarScript } from '../../lib/script.js?v=fix-sidebar-install-final-20261031';
+import { lerJson } from '../../lib/dados.js?v=mapos-534-customer-column-width-20261227-r1';
+import { carregarScript } from '../../lib/script.js?v=mapos-534-customer-column-width-20261227-r1';
 
 const VENDOR = new URL('../../../vendor/', import.meta.url);
 const CHART_URL = new URL('chart.js/chart.umd.min.js', VENDOR).href;

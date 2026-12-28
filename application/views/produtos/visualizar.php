@@ -18,9 +18,49 @@ $baixo = produtoEstoqueBaixo($produto);
 $unidade = (string) $produto->unidade;
 
 $movimento = array_filter([$produto->entrada ? 'Entrada' : null, $produto->saida ? 'Saída' : null]);
+// HOM-17: a ficha legada nunca mostrou garantia, e o requisito manda restaurar os
+// atributos que a visualização deveria ter. Os prazos vêm dos MESMOS helpers do
+// formulário e da listagem (nunca de conta paralela): prazo comercial efetivo, se é
+// personalizado ou herdado do padrão, e a garantia do fornecedor com o restante real.
+// Base comercial e prazo EFETIVO são fatos diferentes quando o repasse do fornecedor
+// está ativo: a base é o que o produto promete, a sugestão é o maior prazo oferecido a
+// novas OS. Mostrar só um dos dois faria a ficha divergir do formulário.
+$diasGarantia = garantiaBaseComercialDias($produto, 'produto');
+$diasEfetivo = garantiaSugestaoCatalogoDias($produto, 'produto');
+$personalizada = garantiaDiasCustomizado($produto);
+$repasse = (int) ($produto->supplier_warranty_pass_through ?? 0) === 1;
+$fornecedorDias = $produto->supplier_warranty_days !== null ? (int) $produto->supplier_warranty_days : null;
+$fornecedorRestante = garantiaFornecedorRestanteDias($produto);
+$fornecedorVencimento = garantiaFornecedorVencimento($produto);
+$prazoComercial = $diasGarantia === null ? '' : (
+    (int) $diasGarantia . ' ' . ((int) $diasGarantia === 1 ? 'dia' : 'dias')
+    . ($personalizada ? ' (personalizado)' : ' (padrão global)')
+);
+$prazoFornecedor = '';
+if ($fornecedorDias === null) {
+    // Mesma palavra do formulário: "não informada" é o fato, não um prazo inventado.
+    $prazoFornecedor = 'Não informada';
+} else {
+    $prazoFornecedor = $fornecedorDias . ' ' . ($fornecedorDias === 1 ? 'dia' : 'dias');
+    if ($fornecedorRestante !== null) {
+        if ($fornecedorRestante > 0) {
+            $prazoFornecedor .= ' · ' . $fornecedorRestante . ' restantes';
+            if ($fornecedorVencimento !== null) {
+                $prazoFornecedor .= ' (vence em ' . date('d/m/Y', strtotime($fornecedorVencimento)) . ')';
+            }
+        } else {
+            $prazoFornecedor .= ' · vencida';
+        }
+    }
+}
+$prazoEfetivo = '';
+if ($diasEfetivo !== null && $diasGarantia !== null && (int) $diasEfetivo !== (int) $diasGarantia) {
+    $prazoEfetivo = (int) $diasEfetivo . ' ' . ((int) $diasEfetivo === 1 ? 'dia' : 'dias') . ' (repasse ao cliente)';
+}
 $secoes = [
     'Produto' => array_filter([
         'Código' => (string) $id,
+        'Descrição' => (string) $produto->descricao,
         'Código de barras' => (string) $produto->codDeBarra,
         'Unidade' => unidadesDeMedida()[$unidade] ?? $unidade,
         'Movimenta o estoque' => $movimento === [] ? 'Não' : implode(' e ', $movimento),
@@ -31,6 +71,12 @@ $secoes = [
         'Markup' => $porcento($markup),
         'Margem' => $porcento($margem),
     ],
+    'Garantia' => array_filter([
+        'Prazo comercial' => $prazoComercial,
+        'Efetivo em novas OS' => $prazoEfetivo,
+        'Fornecedor' => $prazoFornecedor,
+        'Repasse ao cliente' => $repasse ? 'Ativo' : 'Não',
+    ], static fn ($valor) => $valor !== ''),
 ];
 ?>
 <div class="flex flex-col gap-4 pt-2 pb-8">

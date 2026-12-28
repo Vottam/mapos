@@ -1,12 +1,85 @@
 /*
- * Fonte reproduzível do layout da listagem de OS (FIX01E).
+ * Layout reproduzível da listagem de OS (UX-01, UX-02, UX-03, UX-04).
  *
- * A tabela padrão tem 13 colunas visíveis e mantém Status/Ações dentro da
- * borda do painel. A grade de ações é deliberadamente 2x3; não usar escala
- * global nem esconder clipping com overflow.
+ * REMEDIAÇÃO RESIDUAL (2026-12-24) — leitura obrigatória antes de mexer aqui.
+ * ============================================================================
+ * A versão anterior deste arquivo tinha três defeitos comprovados por medição
+ * em navegador real, todos corrigidos abaixo:
+ *
+ * 1. A "contenção rígida de pills" usava `white-space: normal !important` e
+ *    `overflow-wrap: anywhere` em TODO badge. Resultado medido em 1440px:
+ *    "Ag. Ent." quebrava em 2 linhas em 60/60 células, "Sem faturamento" em
+ *    43/60, valores monetários em 19/60, e a altura média da linha ia a 54,6px
+ *    para um texto de 12px. Badge agora é `nowrap`: ou cabe inteiro, ou trunca
+ *    com reticências — nunca quebra em duas linhas.
+ *
+ * 2. A classe semântica da coluna (`.os-col-*`) passou a ser aplicada também ao
+ *    `<th>` em `data-table.php` (correção legítima e NECESSÁRIA: com
+ *    `table-layout: fixed` a largura vem do cabeçalho). Só que as regras
+ *    escritas pensando no `<td>` — `overflow:hidden` e `white-space:nowrap` —
+ *    passaram a valer para o cabeçalho, e "VENC. GARANTIA", "VALOR TOTAL",
+ *    "VALOR LÍQUIDO" e "ENTREGA" apareciam cortados. Agora as regras de
+ *    conteúdo são escopadas em `td`, e o `th` tem tratamento próprio: pode
+ *    quebrar em duas linhas, e NUNCA trunca.
+ *
+ * 3. As larguras foram redistribuídas COMO CONJUNTO, a partir da medição real
+ *    da largura intrínseca de cada conteúdo (ver
+ *    evidence/tests/B_valores_usuais_1440.json do dossiê da missão). O espaço
+ *    veio de onde havia desperdício — Número da OS, que guardava a mesma fatia
+ *    de colunas com dez vezes mais conteúdo, e a coluna Ações, que hoje tem
+ *    dois ícones em vez de seis. Esse espaço foi para Cliente, que recebe todo
+ *    o restante da tabela depois de garantida a largura das demais.
+ *
+ * As medidas de conteúdo fixo estão em `ch`/`rem` porque derivam da largura
+ * real do texto, não de um palpite percentual. Cliente não tem largura
+ * declarada: em `table-layout: fixed` a coluna sem largura absorve integralmente
+ * o que sobra, que é exatamente o contrato pedido ("receber o maior espaço
+ * possível após garantir a largura necessária das demais colunas").
+ *
+ * A coluna Ações simplificada (Visualizar + Editar) e a coluna Entrega
+ * centralizada continuam como homologado.
  */
 .os-listagem {
   min-width: 0;
+  /* CUSTOMER_COLUMN (2026-12-27): o contexto de container query passou do cartão
+   * da tabela para a seção da listagem. Motivo medido: com `container-type` no
+   * próprio cartão, `width: fit-content` colapsa (o inline-size containment não
+   * deixa o elemento dimensionar pelo conteúdo — medido 2px). Como o cartão ocupa
+   * 100% da seção, a largura medida continua sendo a largura REAL disponível
+   * (sidebar aberta ou recolhida), que é o que as regras de coluna precisam. */
+  container-type: inline-size;
+  container-name: os-tabela;
+}
+
+/* REMEDIAÇÃO RESIDUAL 2026-12-24 — overflow de página em 1024px (R27).
+ * Defeito PRÉ-EXISTENTE, medido no baseline antes de qualquer alteração desta
+ * missão: o formulário de filtros da listagem declara sete faixas de grid com
+ * mínimos que, somados ao botão "Filtrar", ultrapassam a largura útil em
+ * 1024px. O botão saía da viewport e a página inteira ganhava rolagem
+ * horizontal (document.scrollWidth 1122 para clientWidth 1009). As faixas
+ * passam a quebrar em vez de estourar. */
+.os-filtros-form {
+  min-width: 0;
+}
+
+.os-filtros-form > * {
+  min-width: 0;
+}
+
+@media (max-width: 1279px) {
+  .os-filtros-form {
+    display: flex !important;
+    flex-wrap: wrap !important;
+  }
+
+  .os-filtros-form > * {
+    flex: 1 1 10rem;
+    min-width: 0;
+  }
+
+  .os-filtros-form > :last-child {
+    flex: 0 0 auto;
+  }
 }
 
 .os-colunas-barra {
@@ -27,101 +100,326 @@
   display: none !important;
 }
 
+/* O container da tabela é o próprio contexto de media query: o layout passa a
+ * decidir pela largura REAL disponível, e não pela largura da janela. Com a
+ * sidebar expandida sobram ~1123px de tabela numa tela de 1440px; com ela
+ * recolhida sobram ~1299px. Media query de viewport não distingue os dois
+ * casos — container query distingue. */
 .os-listagem-tabela {
-  container-type: inline-size;
   min-width: 0;
 }
 
+/* Layout fixo é o padrão no desktop: é ele que faz valer as larguras medidas
+ * coluna a coluna. O `min-width` de 70rem (1120px) é a soma das colunas de
+ * conteúdo fixo (992px) mais um piso digno para Cliente (128px) — acima dos
+ * 98,9px que a referência aprovada destinava ao cliente.
+ *
+ * Medido: em 1440px com sidebar expandida o contêiner oferece 1123px, então a
+ * tabela cabe inteira e NÃO há rolagem. Em 1366px com sidebar expandida
+ * (contêiner de 1049px) a tabela para de encolher em 1120px e o contêiner rola
+ * 71px — a alternativa medida era deixar Cliente cair para 96px, abaixo da
+ * referência, com 38 nomes truncados. Entre uma rolagem discreta e degradar a
+ * coluna mais importante da tabela, a rolagem é a escolha correta, e é
+ * exatamente o que a diretriz de responsividade pede para resoluções
+ * reduzidas. */
 .os-listagem-tabela > table {
   width: 100% !important;
-  min-width: 0 !important;
+  min-width: 70rem !important;
   table-layout: fixed !important;
+  border-collapse: collapse;
 }
 
+/* ---------------------------------------------------------------------------
+ * Densidade: uma linha de conteúdo deve caber em uma linha visual.
+ * Medido: fonte 12px + line-height 1.25 + 4px de respiro vertical = ~23px.
+ * A versão anterior media 54,6px porque os badges quebravam em duas linhas.
+ * ------------------------------------------------------------------------- */
 .os-listagem-tabela :is(th, td) {
-  padding: 0.2rem 0.25rem !important;
+  padding: 0.1875rem 0.1875rem !important;
   font-size: 0.75rem !important;
-  line-height: 1.2 !important;
+  line-height: 1.25 !important;
   box-sizing: border-box;
+  vertical-align: middle;
 }
 
+/* Cabeçalho: pode ocupar duas linhas (como na referência aprovada), mas nunca
+ * é cortado nem encosta no vizinho. `overflow: visible` e `text-overflow: clip`
+ * desfazem o corte que as regras de `<td>` causavam quando aplicadas ao `<th>`. */
+/* Altura uniforme do topo da tabela: todos os cabeçalhos reservam o espaço de
+ * duas linhas, como na referência aprovada, de modo que a quebra de "VENC.
+ * GARANTIA" ou "VALOR LÍQUIDO" não produza um degrau em relação a "STATUS". */
 .os-listagem-tabela thead th {
   padding-block: 0.25rem !important;
-  font-size: 0.625rem !important;
-  line-height: 1.1 !important;
-  letter-spacing: 0.015em !important;
+  font-size: 0.6875rem !important;
+  line-height: 1.15 !important;
+  height: 2rem !important;
+  letter-spacing: 0 !important;
   white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  overflow-wrap: normal !important;
+  word-break: normal !important;
+  hyphens: none !important;
+  vertical-align: bottom;
 }
 
 .os-listagem-tabela :is(th, td)[hidden] {
   display: none !important;
 }
 
-/* Larguras compactas da ordem canônica: Nº, Cliente, Tipo, Marca, Modelo,
- * Responsável, Datas, Garantia, financeiros, Status e Ações. */
-.os-listagem-tabela :is(th, td):nth-child(1) {
-  width: 2.125rem;
+/* ---------------------------------------------------------------------------
+ * BADGES — a correção mais importante deste arquivo.
+ *
+ * `white-space: nowrap` é o contrato: "Ag. Ent.", "Zero reg.", "Sem gar.",
+ * "22/03/27", "Sem faturamento" e os sete status operacionais são lidos em UMA
+ * linha. Se um rótulo excepcionalmente longo não couber, ele trunca com
+ * reticências dentro da própria célula — o conteúdo integral permanece no
+ * `title`/`aria-label` — mas a linha NUNCA cresce nem invade a coluna vizinha.
+ * O tamanho cai de 12px (13px no pill de garantia, maior que o próprio texto
+ * da célula) para 11px: badges compactos, como pedido na homologação.
+ * ------------------------------------------------------------------------- */
+.os-listagem-tabela :is(th, td) span[class*="rounded-full"],
+.os-listagem-tabela :is(th, td) > span > span[class*="rounded-full"] {
+  max-width: 100% !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  overflow-wrap: normal !important;
+  word-break: normal !important;
+  text-align: center;
+  justify-content: center;
+  vertical-align: middle;
+  /* O componente pill-status nasce com text-[0.8125rem] (13px), leading 1.6 e
+   * px-2.5 — maior que o próprio texto da célula, de 12px. Era isso que fazia
+   * os badges de garantia ocuparem 24,8px de altura e a linha da tabela chegar
+   * a 54,6px. Aqui o badge é compactado de forma uniforme: 11px, respiro
+   * vertical mínimo e line-height contido. */
+  font-size: 0.6875rem !important;
+  line-height: 1.3 !important;
+  padding-block: 0.0625rem !important;
+  padding-inline: 0.25rem !important;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(2) {
-  width: 5rem;
+.os-entrega-indicador {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  vertical-align: middle;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(3),
-.os-listagem-tabela :is(th, td):nth-child(4) {
-  width: 2.75rem;
+.os-entrega-indicador--entregue {
+  color: var(--color-success-ink, #15803d);
 }
 
-@media (min-width: 640px) {
-  .os-listagem-tabela :is(th, td):nth-child(3) {
-    width: 5rem;
-  }
+html[data-theme="dark"] .os-entrega-indicador--entregue {
+  color: var(--color-success-ink, #4ade80);
 }
 
-.os-listagem-tabela :is(th, td):nth-child(5) {
+.os-entrega-indicador--legado {
+  color: var(--color-info-ink, #0369a1);
+  opacity: 0.9;
+}
+
+html[data-theme="dark"] .os-entrega-indicador--legado {
+  color: var(--color-info-ink, #38bdf8);
+}
+
+.os-entrega-indicador--pendente {
+  color: var(--color-muted, #6b7280);
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+/* ---------------------------------------------------------------------------
+ * LARGURAS — redistribuição de conjunto.
+ *
+ * Cada valor abaixo é a largura intrínseca medida do conteúdo real + o
+ * padding da célula + uma folga pequena de segurança. Nenhuma coluna recebe
+ * mais do que precisa, e o que sobra é de Cliente.
+ * ------------------------------------------------------------------------- */
+
+/* Número da OS: a numeração atual tem 4 dígitos; a largura comporta 6 dígitos
+ * ("crescimento razoável"), e não a fatia de coluna cheia que existia antes. */
+/* Comporta a numeração atual (4 dígitos) e o crescimento razoável até 6
+ * dígitos, sem reservar a fatia de coluna cheia da versão anterior: medido,
+ * "999999" ocupa 35,6px e a coluna útil tem 52px, com folga. */
+.os-listagem-tabela .os-col-id {
   width: 3.25rem;
+  min-width: 3.25rem;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(6) {
-  width: 5rem;
+.os-listagem-tabela td.os-col-id {
+  white-space: nowrap !important;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(7),
-.os-listagem-tabela :is(th, td):nth-child(8) {
+/* Cliente — CUSTOMER_COLUMN (2026-12-27).
+ *
+ * A versão anterior deixava Cliente SEM largura declarada de propósito, porque
+ * em `table-layout: fixed` a coluna sem largura absorve todo o resto da tabela.
+ * Medido em 1649px: a célula ficava com 592px para um nome de 192px — 400px de
+ * vazio entre o fim do nome e a coluna Tipo, exatamente o defeito relatado pelo
+ * proprietário ("coluna Cliente excessivamente larga").
+ *
+ * O contrato agora é o oposto: a coluna ocupa SOMENTE o necessário para até 40
+ * caracteres visíveis. 20rem a 12px = 40 `ch` medidos (7,6px cada) = 320px de
+ * caixa, 314px úteis depois do padding — folga para 40 caracteres usuais
+ * (~250px) e reticências do próprio CSS quando o texto for mais largo que isso.
+ * `max-width` repete o limite para o caso de o inline-size do contêiner não
+ * estar disponível. O nome que excede 40 caracteres já chega truncado do PHP
+ * (osNomeClienteListagem), com o texto integral em title e aria-label.
+ */
+.os-listagem-tabela .os-col-cliente {
+  width: 20rem;
+  max-width: 20rem;
+  min-width: 6.5rem;
+}
+
+/* A célula de Cliente nunca quebra e nunca empurra a coluna vizinha: o link
+ * respeita a largura da célula e só ele trunca. */
+.os-listagem-tabela td.os-col-cliente,
+.os-listagem-tabela td.os-col-cliente > a {
+  white-space: nowrap !important;
+}
+
+/* Tipo: precisa exibir integralmente Notebook, Computador, Monitor, Macbook,
+ * All In One e Impressora. "Computador" mede 69,8px — a coluna tem 76px úteis. */
+.os-listagem-tabela .os-col-tipo {
+  width: 5.125rem;
+  min-width: 4.75rem;
+}
+
+/* Marca: preservada em proporção adequada, como na referência aprovada.
+ * Marcas longas e invulgares truncam; as usuais cabem com folga. */
+.os-listagem-tabela .os-col-marca {
   width: 3.875rem;
+  min-width: 3.75rem;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(9) {
-  width: 5.95rem;
+/* Modelo: proporção preservada em relação à referência. Modelos comuns cabem;
+ * os excepcionalmente longos truncam, com o texto integral no title/aria-label. */
+/* Proporção preservada em relação à referência aprovada: modelos curtos e
+ * médios aparecem inteiros; só os excepcionalmente longos truncam, com o texto
+ * integral acessível por title e aria-label. */
+.os-listagem-tabela .os-col-modelo {
+  width: 5.25rem;
+  min-width: 4.5rem;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(10) {
-  width: 4.125rem;
+.os-listagem-tabela .os-col-responsavel {
+  width: 5rem;
+  min-width: 4.5rem;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(11),
-.os-listagem-tabela :is(th, td):nth-child(12) {
-  width: 4.5rem;
+/* Data Inicial: "30/09/26" mede 54,2px, em linha única. O cabeçalho "DATA
+ * INICIAL" usa duas linhas, exatamente como na referência aprovada. */
+.os-listagem-tabela .os-col-data-inicial {
+  width: 3.75rem;
+  min-width: 3.75rem;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(13) {
-  width: 7.5rem;
+.os-listagem-tabela td.os-col-data-inicial {
+  white-space: nowrap !important;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(14) {
-  width: 4.5rem;
+/* Data Prometida: data + raio magenta de urgência. O rótulo "atrasada" desce
+ * para uma segunda linha compacta quando a promessa vence — é informação, e
+ * informação não se remove para ganhar largura. */
+.os-listagem-tabela .os-col-data-prometida {
+  width: 4.75rem;
+  min-width: 4.75rem;
+  vertical-align: middle;
 }
 
-.os-listagem-tabela :is(th, td):nth-child(15) {
-  width: 7.875rem;
+.os-listagem-tabela td.os-col-data-prometida {
+  white-space: nowrap !important;
+  overflow: hidden !important;
 }
 
-.os-listagem-tabela :is(th, td):last-child,
+/* Vencimento da garantia: "22/03/27", "Ag. Ent.", "Sem gar." e "Zero reg."
+ * cabem em UMA linha, em badge compacto. O cabeçalho "VENC. GARANTIA" usa duas
+ * linhas e aparece inteiro. */
+.os-listagem-tabela .os-col-garantia {
+  width: 4.25rem;
+  min-width: 4.25rem;
+  vertical-align: middle;
+}
+
+.os-listagem-tabela td.os-col-garantia {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+}
+
+/* "R$ 12.345,67" é o valor monetário mais largo da listagem e precisa caber
+ * por inteiro, sem reticências nem corte. */
+/* "R$ 12.345,67" precisa de 71,1px úteis. Medido: com 74px de coluna um valor
+ * de 12 milhares ainda truncava; com 78px nenhum conteúdo monetário é ocultado,
+ * que é requisito explícito da homologação. A tentativa de destruir essa folga
+ * em favor de Cliente foi medida e revertida por esse motivo. */
+.os-listagem-tabela .os-col-valor-total,
+.os-listagem-tabela .os-col-desconto,
+.os-listagem-tabela .os-col-valor-com-desconto {
+  width: 4.875rem;
+  min-width: 4.75rem;
+}
+
+/* V.T. Faturado: "Sem faturamento" é o texto mais largo da listagem e precisa
+ * permanecer integralmente legível em uma linha. */
+.os-listagem-tabela .os-col-vt-faturado {
+  width: 6.75rem;
+  min-width: 6.75rem;
+}
+
+.os-listagem-tabela .os-col-valor-liquido {
+  width: 5.25rem;
+  min-width: 5rem;
+}
+
+/* Status: os sete status operacionais em badge compacto de uma linha, incluindo
+ * "Aguardando Peças", que é o mais largo, e a identificação da OS legada
+ * pendente de revisão. A célula é contida e não invade Entrega. */
+.os-listagem-tabela .os-col-status {
+  width: 7rem;
+  min-width: 7rem;
+}
+
+.os-listagem-tabela td.os-col-status {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+}
+
+/* Entrega: coluna compacta e centralizada. A largura é a do cabeçalho
+ * "ENTREGA" por inteiro, sem corte. */
+.os-listagem-tabela .os-col-entrega {
+  width: 3.625rem;
+  min-width: 3.625rem;
+}
+
+.os-listagem-tabela :is(th, td).os-col-entrega {
+  text-align: center !important;
+  vertical-align: middle;
+}
+
+.os-listagem-tabela td.os-col-entrega {
+  white-space: nowrap !important;
+}
+
+/* UX-01: Coluna Ações compacta com apenas Visualizar (olho) e Editar (lápis). */
+.os-listagem-tabela th:last-child,
 .os-listagem-tabela .os-acoes-cell {
-  width: 15rem !important;
-  min-width: 15rem !important;
+  width: 4.25rem !important;
+  min-width: 4.25rem !important;
 }
 
+.os-listagem-tabela td.os-acoes-cell {
+  white-space: nowrap !important;
+}
+
+/* ---------------------------------------------------------------------------
+ * Regras de CONTEÚDO — escopadas em `td`.
+ * Aplicá-las a `th` foi o que cortou os cabeçalhos; o cabeçalho tem bloco
+ * próprio acima, que nunca trunca.
+ * ------------------------------------------------------------------------- */
 .os-listagem-tabela td.os-col-tipo,
 .os-listagem-tabela td.os-col-marca,
 .os-listagem-tabela td.os-col-modelo {
@@ -140,7 +438,8 @@
 .os-listagem-tabela td.os-col-cliente > a,
 .os-listagem-tabela td.os-col-tipo > span,
 .os-listagem-tabela td.os-col-marca > span,
-.os-listagem-tabela td.os-col-modelo > span {
+.os-listagem-tabela td.os-col-modelo > span,
+.os-listagem-tabela td.os-col-responsavel > span {
   display: inline-block;
   max-width: 100%;
   overflow: hidden;
@@ -149,25 +448,30 @@
   vertical-align: middle;
 }
 
-.os-listagem-tabela td.os-col-status {
-  white-space: nowrap !important;
-  overflow: visible;
-}
-
-.os-listagem-tabela :is(th, td).os-col-data,
-.os-listagem-tabela :is(th, td).os-col-garantia,
-.os-listagem-tabela :is(th, td).os-col-financeiro {
+.os-listagem-tabela td.os-col-data-inicial,
+.os-listagem-tabela td.os-col-garantia,
+.os-listagem-tabela td.os-col-financeiro {
   white-space: nowrap !important;
   font-size: 0.75rem !important;
 }
 
+/* Redundante de propósito: o cabeçalho NUNCA herda nowrap das regras de coluna
+ * acima. Sem esta âncora, `.os-col-*` no <th> vencia a regra do cabeçalho por
+ * especificidade e cortava "VENC. GARANTIA", "VALOR TOTAL" e "ENTREGA". */
+.os-listagem-tabela thead th {
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+
+/* Ações fixadas à direita, com o mesmo acabamento de sempre. */
 .os-listagem-tabela th:last-child,
 .os-listagem-tabela td.os-acoes-cell {
   position: sticky;
   right: 0;
   z-index: 2;
   background-color: var(--color-surface) !important;
-  box-shadow: -0.35rem 0 0.65rem -0.65rem var(--color-text);
+  box-shadow: -0.25rem 0 0.5rem -0.55rem var(--color-text);
 }
 
 .os-listagem-tabela th:last-child {
@@ -175,26 +479,29 @@
   background-color: var(--color-surface-subtle) !important;
 }
 
-/* Uma OS = uma linha visual: seis ações em linha única, sem empilhamento.
- * Container equivalente a flex row, nowrap, alinhado ao centro, gap 2mm (~7,6 px). */
+/* Duas ações compactas em linha única: Visualizar e Editar. */
 .os-listagem-tabela .os-acoes-cell > span {
   display: inline-flex !important;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
   align-items: center !important;
   justify-content: center !important;
-  gap: 2mm !important;
+  gap: 0.25rem !important;
   width: auto !important;
   min-width: 0 !important;
   margin-inline-start: 0 !important;
 }
 
+/* Eram estes botões, com 28,8px de altura, que definiam a altura mínima de
+ * TODAS as linhas da tabela — inclusive das que só têm texto de 12px. Com
+ * 1.55rem a linha volta à densidade da referência aprovada pelo proprietário.
+ * No cartão mobile eles continuam com 2.75rem, para o toque. */
 .os-listagem-tabela .os-acoes-cell > span > :is(a, button) {
   display: inline-flex !important;
-  width: 2.25rem !important;
-  min-width: 2.25rem !important;
-  height: 2.25rem !important;
-  min-height: 2.25rem !important;
+  width: 1.55rem !important;
+  min-width: 1.55rem !important;
+  height: 1.55rem !important;
+  min-height: 1.55rem !important;
   padding: 0 !important;
 }
 
@@ -210,15 +517,86 @@
   border: 0 !important;
 }
 
-/* Colunas opcionais podem rolar de forma controlada; o padrão não rola. */
-.os-listagem.os-listagem--overflow .os-listagem-tabela > table {
-  width: max-content !important;
-  min-width: 100% !important;
-  table-layout: auto !important;
+/* ---------------------------------------------------------------------------
+ * Alternância de layout pela largura REAL do container (não da janela).
+ *
+ * 70rem = 1120px: soma das larguras de conteúdo fixo (~1008px) mais o mínimo
+ * razoável para Cliente. A partir daí o layout é fixo, as larguras declaradas
+ * valem e Cliente absorve todo o restante. Abaixo disso a tabela volta ao
+ * layout automático e o contêiner (overflow-x: auto) oferece rolagem
+ * horizontal — em vez de espremer quatorze colunas até que uma invada a outra.
+ * ------------------------------------------------------------------------- */
+@container os-tabela (min-width: 70rem) {
+  .os-listagem-tabela > table {
+    table-layout: fixed !important;
+  }
+}
+
+/* CUSTOMER_COLUMN (2026-12-27) — tabela compacta quando há espaço para ela inteira.
+ *
+ * A partir de 82rem (1312px) de contêiner a tabela cabe com TODAS as colunas nas
+ * larguras homologadas (Cliente passou a ter 20rem declarados). Com `width: 100%`
+ * o navegador escalaria cada coluna proporcionalmente para preencher a sobra —
+ * Cliente voltaria a crescer (386px em 1649, ~450px em 1920), que é exatamente a
+ * "expansão automática excessiva" proibida pelo contrato. `fit-content` mantém as
+ * larguras homologadas e deixa o excedente fora da tabela, em vez de empurrá-lo
+ * para dentro de outra coluna.
+ *
+ * Abaixo de 82rem o contêiner não comporta o conjunto: a tabela volta ao
+ * `width: 100%` do bloco base e as colunas encolhem proporcionalmente (com o
+ * `min-width: 70rem` garantindo o piso e a rolagem horizontal aprovada em 1366px).
+ * Assim 1440px continua sem rolagem, como homologado. */
+@container os-tabela (min-width: 82rem) {
+  .os-listagem-tabela > table {
+    width: fit-content !important;
+    max-width: 100% !important;
+  }
+
+  /* O cartão acompanha a tabela compacta: sem isto o excedente apareceria como
+   * uma faixa branca dentro do cartão à direita de Ações (medido em 1920px:
+   * 306px). O excedente fica fora do cartão, como espaço da página. */
+  .os-listagem-tabela {
+    width: fit-content !important;
+    max-width: 100% !important;
+  }
+}
+
+/* Abaixo de 82rem o contêiner não comporta 1312px: aí vale o comportamento
+ * homologado anterior (Cliente flexível, tabela em 100% com piso de 70rem).
+ * Sem esta volta, a soma das larguras declaradas (1312px) forçaria rolagem
+ * horizontal já em 1440px, onde a homologação atual é sem rolagem. Em telas
+ * largas (1649/1920 — onde o defeito foi medido) Cliente fica limitado a 20rem. */
+@container os-tabela (max-width: 81.9375rem) {
+  .os-listagem-tabela .os-col-cliente {
+    width: auto;
+    max-width: none;
+  }
+}
+
+/* Fora do layout fixo, nenhuma coluna de conteúdo essencial pode ser espremida:
+ * os mínimos valem e a rolagem horizontal do contêiner resolve.
+ *
+ * `width: max-content` foi medido e descartado: com table-layout: auto e texto
+ * nowrap ele levava a tabela a 1746px dentro de um contêiner de 1049px, ou seja,
+ * 700px de rolagem horizontal. Com `width: 100%` e um mínimo de 68rem (1088px)
+ * a tabela fica ligeiramente maior que o contêiner em 1366px com sidebar
+ * expandida (cerca de 40px de rolagem) e continua legível em 1024px e no zoom
+ * de 125%, sem nunca impor uma tabela ilegível nem espremer as colunas. */
+@container os-tabela (max-width: 69.9375rem) {
+  .os-listagem-tabela .os-col-cliente {
+    min-width: 8rem;
+  }
+}
+
+/* Colunas opcionais habilitadas pelo usuário podem rolar de forma controlada. */
+@media (min-width: 640px) {
+  .os-listagem.os-listagem--overflow .os-listagem-tabela > table {
+    min-width: 82rem !important;
+  }
 }
 
 .os-listagem.os-listagem--overflow .os-listagem-tabela :is(th, td):not([hidden]) {
-  min-width: 5.5rem;
+  min-width: 4.5rem;
 }
 
 @media (max-width: 639px) {
@@ -226,6 +604,72 @@
     width: 100% !important;
     min-width: 0 !important;
     table-layout: auto !important;
+  }
+  /* O contêiner da tabela volta a caber inteiro no cartão empilhado. */
+  .os-listagem-tabela {
+    overflow-x: visible;
+  }
+
+  .os-listagem-tabela tbody td.os-col-id,
+  .os-listagem-tabela tbody td.os-col-cliente,
+  .os-listagem-tabela tbody td.os-col-tipo,
+  .os-listagem-tabela tbody td.os-col-marca,
+  .os-listagem-tabela tbody td.os-col-modelo,
+  .os-listagem-tabela tbody td.os-col-responsavel,
+  .os-listagem-tabela tbody td.os-col-data-inicial,
+  .os-listagem-tabela tbody td.os-col-data-prometida,
+  .os-listagem-tabela tbody td.os-col-garantia,
+  .os-listagem-tabela tbody td.os-col-valor-total,
+  .os-listagem-tabela tbody td.os-col-desconto,
+  .os-listagem-tabela tbody td.os-col-valor-com-desconto,
+  .os-listagem-tabela tbody td.os-col-vt-faturado,
+  .os-listagem-tabela tbody td.os-col-valor-liquido,
+  .os-listagem-tabela tbody td.os-col-status,
+  .os-listagem-tabela tbody td.os-col-entrega {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    white-space: normal !important;
+    overflow: visible !important;
+  }
+
+  /* No cartão mobile nenhum min-width de desktop pode sobreviver. */
+  .os-listagem-tabela tbody td[class*="os-col-"] {
+    min-width: 0 !important;
+  }
+
+  /* No cartão empilhado o texto quebra inteiro: nem reticências nem nowrap dos
+   * seletores de desktop podem sobreviver aqui. */
+  .os-listagem-tabela tbody td[class*="os-col-"] > :is(a, span),
+  .os-listagem-tabela tbody td[class*="os-col-"] > span > span {
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    max-width: 100% !important;
+  }
+
+  .os-listagem-tabela tbody td.os-col-data-prometida {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 0.25rem !important;
+  }
+
+  .os-listagem-tabela tbody td.os-col-data-prometida::before {
+    flex-shrink: 0;
+    max-width: 45% !important;
+    white-space: nowrap !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+  }
+
+  .os-listagem-tabela tbody td.os-col-data-prometida .os-data-prometida-wrap {
+    min-width: 0 !important;
+    max-width: 55% !important;
+    flex: 0 1 auto !important;
+    text-align: right;
+    white-space: normal !important;
   }
 
   .os-listagem-tabela :is(th, td) {
@@ -237,18 +681,8 @@
     position: static;
     width: auto !important;
     min-width: 0 !important;
+    max-width: none !important;
     box-shadow: none;
-  }
-
-  .os-listagem-tabela .os-acoes-cell > span {
-    display: inline-flex !important;
-    flex-direction: row !important;
-    flex-wrap: nowrap !important;
-    align-items: center !important;
-    justify-content: center !important;
-    gap: 2mm !important;
-    width: auto !important;
-    min-width: 0 !important;
   }
 
   .os-listagem-tabela .os-acoes-cell > span > :is(a, button) {
@@ -264,12 +698,11 @@
   }
 }
 
-/*
- * Paleta da listagem de OS: os fundos seguem os hexadecimais do LIVE 4.55.0;
- * o texto escolhe tinta clara/escura para manter leitura no pill moderno.
- * Cada status tem uma classe própria, mesmo quando o LIVE compartilhava apenas
- * a linguagem visual, evitando que estados diferentes caiam no mesmo verde.
- */
+/* ---------------------------------------------------------------------------
+ * Paleta da listagem de OS — cores preservadas e legível em claro e escuro.
+ * Os nomes legados (negociacao, aprovado, faturado, entregue) continuam aqui de
+ * propósito: pintam o HISTÓRICO, nunca uma atribuição nova de status.
+ * ------------------------------------------------------------------------- */
 .os-listagem-tabela :is(.os-status-pill--orcamento,
 .os-status-pill--negociacao,
 .os-status-pill--aberto,
@@ -283,9 +716,10 @@
 .os-status-pill--sem-conserto,
 .os-financial-pill) {
   padding-inline: 0.25rem !important;
-  padding-block: 0.125rem !important;
-  font-size: 0.75rem !important;
-  line-height: 1.2 !important;
+  padding-block: 0.0625rem !important;
+  font-size: 0.6875rem !important;
+  line-height: 1.3 !important;
+  font-weight: 500 !important;
 }
 
 .os-listagem-tabela .os-status-pill--orcamento {
@@ -305,12 +739,12 @@
 
 .os-listagem-tabela .os-status-pill--aprovado {
   background-color: #808080 !important;
-  color: #000000 !important;
+  color: #ffffff !important;
 }
 
 .os-listagem-tabela .os-status-pill--em-andamento {
   background-color: #436eee !important;
-  color: #000000 !important;
+  color: #ffffff !important;
 }
 
 .os-listagem-tabela .os-status-pill--aguardando-pecas {
@@ -343,3 +777,30 @@
   color: #1f1633 !important;
 }
 
+/* Distinção visual clara para OS legadas pendentes de revisão (OPS-05). */
+.os-listagem-tabela .os-status-pill--revisao {
+  border: 1px dashed var(--color-warning-ink, #b45309);
+  font-style: normal;
+  font-weight: 600;
+}
+
+/* Ocorrência HISTÓRICA de um status operacional removido (Negociação/Aprovado).
+ * O registro continua legível com a cor original, mas fica visualmente marcado
+ * como histórico para não ser confundido com um status atribuível hoje. */
+.os-listagem-tabela .os-status-pill--historico {
+  border: 1px dotted var(--color-muted, #6b7280);
+  font-style: italic;
+  opacity: 0.92;
+}
+
+html[data-theme="dark"] .os-listagem-tabela .os-status-pill--historico {
+  border-color: var(--color-muted, #ffffffb8);
+}
+
+/* Nomes truncados continuam acessíveis por teclado e leitor de tela: o conteúdo
+ * integral vive no aria-label do próprio link, não apenas no title do mouse. */
+.os-listagem-tabela td.os-col-cliente > a:focus-visible {
+  outline: 3px solid var(--color-ring, #3b82f6);
+  outline-offset: 1px;
+  border-radius: 2px;
+}

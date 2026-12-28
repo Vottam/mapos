@@ -113,6 +113,52 @@ class Os_model extends CI_Model
         return $result;
     }
 
+    private function aplicarFiltrosIndependentesOs(array $where): void
+    {
+        $temRevisao = $this->db->field_exists('revisao_status_pendente', 'os');
+        if (! empty($where['revisao_pendente']) && $temRevisao) {
+            $this->db->where('os.revisao_status_pendente', 1);
+        }
+        if (! empty($where['status_ou_revisao']) && $temRevisao) {
+            $statuses = array_values(array_filter((array) $where['status_ou_revisao'], static fn ($s) => is_string($s) && $s !== ''));
+            if ($statuses !== []) {
+                $escaped = implode(', ', array_map(fn ($s) => $this->db->escape($s), $statuses));
+                $this->db->where("(os.status IN ({$escaped}) OR os.revisao_status_pendente = 1)", null, false);
+            }
+        } elseif (array_key_exists('status', $where) && is_array($where['status'])) {
+            $this->db->where_in('os.status', $where['status']);
+        }
+        if (! empty($where['entrega'])) {
+            $temLegado = $this->db->field_exists('entrega_legado', 'os');
+            $exprEntregue = $temLegado
+                ? "((os.dataEntrega IS NOT NULL AND os.dataEntrega > '1000-01-01') OR os.entrega_legado = 1)"
+                : "(os.dataEntrega IS NOT NULL AND os.dataEntrega > '1000-01-01')";
+            if ($where['entrega'] === 'entregues') {
+                $this->db->where($exprEntregue, null, false);
+            } elseif ($where['entrega'] === 'nao_entregues') {
+                $this->db->where("NOT {$exprEntregue}", null, false);
+            }
+        }
+        if (! empty($where['faturamento'])) {
+            $exprLanc = "(EXISTS (SELECT 1 FROM lancamentos lf WHERE lf.idLancamentos = os.lancamento AND lf.tipo = 'receita')"
+                . " OR EXISTS (SELECT 1 FROM lancamentos lf2 WHERE lf2.tipo = 'receita' AND (lf2.descricao = CONCAT('Fatura de OS Nº: ', os.idOs) OR lf2.descricao = CONCAT('Fatura de OS Nº: ', os.idOs, ' ') OR lf2.descricao = CONCAT('Fatura de OS - #', os.idOs))))";
+            $exprFat = "(os.faturado = 1 AND {$exprLanc})";
+            if ($where['faturamento'] === 'faturados') {
+                $this->db->where($exprFat, null, false);
+            } elseif ($where['faturamento'] === 'sem_faturamento') {
+                $this->db->where("NOT {$exprFat}", null, false);
+            }
+        }
+    }
+
+    public function countPendentesRevisaoStatus(): int
+    {
+        if (! $this->db->field_exists('revisao_status_pendente', 'os')) {
+            return 0;
+        }
+        return (int) $this->db->where('revisao_status_pendente', 1)->count_all_results('os');
+    }
+
     public function getOs($table, $fields, $where = [], $perpage = 0, $start = 0, $one = false, $array = 'array')
     {
         $pesquisa = trim((string) ($where['pesquisa'] ?? ''));
@@ -128,9 +174,7 @@ class Os_model extends CI_Model
         $this->db->join('equipamentos', 'equipamentos.idEquipamentos = equipamentos_os.equipamentos_id', 'left');
         $this->db->join('marcas', 'marcas.idMarcas = equipamentos.marcas_id', 'left');
 
-        if (array_key_exists('status', $where)) {
-            $this->db->where_in('status', $where['status']);
-        }
+        $this->aplicarFiltrosIndependentesOs($where);
 
         if ($pesquisa !== '') {
             $this->db->group_start();
@@ -185,9 +229,7 @@ class Os_model extends CI_Model
         $this->db->join('equipamentos', 'equipamentos.idEquipamentos = equipamentos_os.equipamentos_id', 'left');
         $this->db->join('marcas', 'marcas.idMarcas = equipamentos.marcas_id', 'left');
 
-        if (array_key_exists('status', $where)) {
-            $this->db->where_in('status', $where['status']);
-        }
+        $this->aplicarFiltrosIndependentesOs($where);
 
         if ($pesquisa !== '') {
             $this->db->group_start();
@@ -1130,13 +1172,10 @@ class Os_model extends CI_Model
             return false;
         }
         if ($os = $this->getById($id)) {
-            $osT = (int) ($os->status === 'Faturado' || $os->status === 'Entregue' || $os->status === 'Cancelado' || $os->status === 'Sem Conserto' || $os->faturado == 1);
-            if ($osT) {
-                return $this->data['configuration']['control_editos'] == '1';
-            }
+            return $this->osEditavelNaTransacao($os);
         }
 
-        return true;
+        return false;
     }
 
     private function osEditavelNaTransacao(object $os): bool
@@ -1144,11 +1183,327 @@ class Os_model extends CI_Model
         if (! $this->permission->checkPermission($this->session->userdata('permissao'), 'eOs')) {
             return false;
         }
-
-        $fechada = in_array((string) ($os->status ?? ''), ['Faturado', 'Entregue', 'Cancelado', 'Sem Conserto'], true)
-            || (int) ($os->faturado ?? 0) === 1;
+        // OS legada indeterminada com revisão pendente não tem edição legítima bloqueada (OPS-05).
+        if (property_exists($os, 'revisao_status_pendente') && (int) ($os->revisao_status_pendente ?? 0) === 1) {
+            return true;
+        }
+        $faturadaReal = (int) ($os->faturado ?? 0) === 1
+            || (! empty($os->lancamento ?? null) && (int) $os->lancamento > 0)
+            || ($os->status ?? null) === 'Faturado';
+        $fechada = $faturadaReal || ($os->status ?? null) === 'Cancelado';
 
         return ! $fechada || (($this->data['configuration']['control_editos'] ?? '0') === '1');
+    }
+
+    /**
+     * Determina o faturamento REAL persistido no banco para uma OS.
+     * A fonte de verdade é o lançamento financeiro real (FK os.lancamento ou
+     * lançamento legado de receita correspondente à fatura da OS), nunca o
+     * texto isolado do status nem valorTotal > 0 isolado.
+     *
+     * @return array{faturado_real: bool, lancamento_id: ?int, valor_faturado: ?float, baixado: bool, data_pagamento: ?string}
+     */
+    public function faturamentoRealDaOs(object $os): array
+    {
+        $idOs = (int) ($os->idOs ?? 0);
+        $flagFaturado = (int) ($os->faturado ?? 0) === 1;
+        $lancId = ! empty($os->lancamento ?? null) && (int) $os->lancamento > 0 ? (int) $os->lancamento : null;
+        $row = null;
+
+        if ($lancId !== null) {
+            $this->db->select('idLancamentos, valor, valor_desconto, desconto, baixado, data_pagamento');
+            $this->db->from('lancamentos');
+            $this->db->where('idLancamentos', $lancId);
+            $this->db->where('tipo', 'receita');
+            $this->db->limit(1);
+            $row = $this->db->get()->row();
+        } elseif ($flagFaturado && $idOs > 0) {
+            $this->db->select('idLancamentos, valor, valor_desconto, desconto, baixado, data_pagamento');
+            $this->db->from('lancamentos');
+            $this->db->where('tipo', 'receita');
+            $this->db->where('descricao IN (' . $this->db->escape('Fatura de OS Nº: ' . $idOs) . ', ' . $this->db->escape('Fatura de OS Nº: ' . $idOs . ' ') . ', ' . $this->db->escape('Fatura de OS - #' . $idOs) . ')', null, false);
+            $this->db->order_by('idLancamentos', 'desc');
+            $this->db->limit(1);
+            $row = $this->db->get()->row();
+        }
+
+        if (! $flagFaturado || $row === null) {
+            return [
+                'faturado_real' => false,
+                'lancamento_id' => null,
+                'valor_faturado' => null,
+                'baixado' => false,
+                'data_pagamento' => null,
+            ];
+        }
+
+        $valor = (float) ($row->valor_desconto ?? $row->valor ?? 0);
+
+        return [
+            'faturado_real' => true,
+            'lancamento_id' => (int) $row->idLancamentos,
+            'valor_faturado' => round($valor, 2),
+            'baixado' => (int) ($row->baixado ?? 0) === 1,
+            'data_pagamento' => ! empty($row->data_pagamento) ? (string) $row->data_pagamento : null,
+        ];
+    }
+
+    /**
+     * Anexa os atributos independentes de faturamento real e entrega física a uma linha de OS.
+     */
+    public function enriquecerSituacoesIndependentes(object $os): object
+    {
+        $fin = $this->faturamentoRealDaOs($os);
+        $os->faturado_real = $fin['faturado_real'];
+        $os->valor_faturado_real = $fin['valor_faturado'];
+        $os->faturamento_lancamento_id = $fin['lancamento_id'];
+        $os->faturamento_baixado = $fin['baixado'];
+        $os->faturamento_data_pagamento = $fin['data_pagamento'];
+        if ($fin['faturado_real'] && ! isset($os->vtFaturado)) {
+            $os->vtFaturado = $fin['valor_faturado'];
+        }
+        $entrega = osSituacaoEntrega($os);
+        $os->situacao_entrega = $entrega['tipo'];
+        $os->entregue_real = $entrega['entregue'];
+        $os->entrega_legado_sem_data = $entrega['legado_sem_data'];
+
+        return $os;
+    }
+
+    /**
+     * Histórico auditável dos eventos de entrega física da OS (tabela os_entrega_historico).
+     *
+     * @return list<object>
+     */
+    public function historicoEntregaOs(int $idOs): array
+    {
+        if (! $this->db->table_exists('os_entrega_historico')) {
+            return [];
+        }
+        $temUsuarios = $this->db->table_exists('usuarios');
+        $select = $temUsuarios
+            ? 'h.*, u.nome as operador_nome'
+            : 'h.*, NULL as operador_nome';
+        $this->db->select($select);
+        $this->db->from('os_entrega_historico h');
+        if ($temUsuarios) {
+            $this->db->join('usuarios u', 'u.idUsuarios = h.usuarios_id', 'left');
+        }
+        $this->db->where('h.os_id', $idOs);
+        $this->db->order_by('h.id', 'desc');
+
+        return $this->db->get()->result();
+    }
+
+    /** Último evento de entrega registrado para a OS (com nome do operador, se houver). */
+    public function ultimaEntregaRegistrada(int $idOs): ?object
+    {
+        $linhas = $this->historicoEntregaOs($idOs);
+
+        return $linhas[0] ?? null;
+    }
+
+    /**
+     * Registra a entrega física real da OS de forma explícita, autorizada, transacional,
+     * idempotente e à prova de concorrência (OPS-04 / T10–T20 / T39).
+     *
+     * - Preenche dataEntrega pelo relógio e fuso operacional do sistema.
+     * - Registra operador autenticado e evento auditável em os_entrega_historico.
+     * - Preserva integralmente o status operacional (nunca força Finalizado/Cancelado/Sem Conserto).
+     * - Não fatura automaticamente nem altera lançamentos financeiros.
+     * - Aplica regras existentes de garantia (pelo preenchimento de dataEntrega).
+     * - Libera eventual ocupação operacional pertinente na agenda sem fabricar conclusão técnica.
+     * - Repetir a ação é idempotente e preserva a data original sem duplicar eventos.
+     *
+     * @return array<string,mixed>
+     */
+    public function registrarEntregaFisica(int $idOs, ?int $operadorId, ?string $observacao = null, bool $correcaoLegado = false): array
+    {
+        require_once APPPATH . 'libraries/Os_compromisso_prazo.php';
+        require_once APPPATH . 'libraries/Os_compromisso_service.php';
+
+        // Prepara e bloqueia datas da agenda ANTES de trans_begin() para evitar
+        // deadlock InnoDB e erro de transação aninhada (mesmo contrato de Os::editar()).
+        $compromissoService = new Os_compromisso_service(['db' => $this->db]);
+        $datasAgenda = [];
+        $lockAgendaPreparado = false;
+        if (method_exists($compromissoService, 'compromissoAtivo')) {
+            $compAntes = $compromissoService->compromissoAtivo($idOs);
+            if (is_array($compAntes) && ! empty($compAntes['data_comprometida'])) {
+                $datasAgenda[] = (string) $compAntes['data_comprometida'];
+            }
+        }
+        if ($datasAgenda !== [] && method_exists($compromissoService, 'prepararEdicaoOs')) {
+            $preparo = $compromissoService->prepararEdicaoOs($datasAgenda, $idOs);
+            $lockAgendaPreparado = (bool) ($preparo['ok'] ?? false);
+            if (! $lockAgendaPreparado) {
+                return ['ok' => false, 'status' => 409, 'message' => (string) ($preparo['mensagem'] ?? 'A agenda está sendo ajustada. Tente novamente.')];
+            }
+        }
+
+        if (! $this->db->trans_begin()) {
+            if ($lockAgendaPreparado && method_exists($compromissoService, 'encerrarEdicaoOs')) {
+                $compromissoService->encerrarEdicaoOs();
+            }
+            return ['ok' => false, 'status' => 500, 'message' => 'Não foi possível iniciar o registro da entrega física.'];
+        }
+
+        try {
+            if ($lockAgendaPreparado && method_exists($compromissoService, 'bloquearEdicaoOs') && ! $compromissoService->bloquearEdicaoOs($datasAgenda)) {
+                $this->db->trans_rollback();
+                return ['ok' => false, 'status' => 409, 'message' => 'Não foi possível bloquear a agenda; nenhuma alteração foi mantida.'];
+            }
+            $osBloqueada = $this->db->query('SELECT * FROM os WHERE idOs = ? FOR UPDATE', [$idOs])->row();
+            if (! $osBloqueada) {
+                $this->db->trans_rollback();
+                return ['ok' => false, 'status' => 404, 'message' => 'OS não encontrada.'];
+            }
+
+            $dataEntregaAtualBruta = trim((string) ($osBloqueada->dataEntrega ?? ''));
+            $dataEntregaAtual = ($dataEntregaAtualBruta !== '' && ! str_starts_with($dataEntregaAtualBruta, '0000-00-00'))
+                ? dataIsoParaYmd(substr($dataEntregaAtualBruta, 0, 10))
+                : null;
+            $entregaLegadoAtual = (int) ($osBloqueada->entrega_legado ?? 0) === 1;
+            $statusOperacionalAtual = (string) ($osBloqueada->status ?? '');
+            $statusNaoConclusivo = ! in_array($statusOperacionalAtual, ['Finalizado', 'Sem Conserto', 'Cancelado'], true);
+
+            // Idempotência (T16 / T17): se já existe data efetiva registrada, preserva a data original
+            // e não duplica eventos nem altera status, estoque, garantia ou financeiro.
+            if ($dataEntregaAtual !== null) {
+                $this->db->trans_rollback();
+                return [
+                    'ok' => true,
+                    'status' => 200,
+                    'ja_entregue' => true,
+                    'dataEntrega' => $dataEntregaAtual,
+                    'dataEntregaBr' => dataBr($dataEntregaAtual),
+                    'statusOperacional' => $statusOperacionalAtual,
+                    'statusNaoConclusivo' => $statusNaoConclusivo,
+                    'message' => 'Esta OS já possui entrega física registrada em ' . dataBr($dataEntregaAtual) . '. A data original foi preservada.',
+                ];
+            }
+
+            // Se o chamador pediu correção de data legada, só se aplica quando há indicação legada sem data.
+            if ($correcaoLegado && ! $entregaLegadoAtual) {
+                $this->db->trans_rollback();
+                return [
+                    'ok' => false,
+                    'status' => 409,
+                    'message' => 'Esta OS não possui indicação de entrega legada sem data.',
+                ];
+            }
+
+            // Se NÃO é correção de legado e a OS é legada sem data comprovada, exige confirmação explícita de data real.
+            if (! $correcaoLegado && $entregaLegadoAtual) {
+                $this->db->trans_rollback();
+                return [
+                    'ok' => false,
+                    'status' => 409,
+                    'legado_sem_data' => true,
+                    'message' => 'Esta OS possui registro legado de entrega sem data comprovada. Use a ação explícita para registrar a data efetiva da entrega legada.',
+                ];
+            }
+
+            // Relógio e fuso operacional do sistema (America/Sao_Paulo por padrão).
+            $agora = new DateTimeImmutable('now', Os_compromisso_prazo::zona());
+            $dataEntrega = $agora->format('Y-m-d');
+            $dataHora = $agora->format('Y-m-d H:i:s');
+            $obsLimpa = $observacao !== null ? mb_substr(trim(strip_tags($observacao)), 0, 255, 'UTF-8') : null;
+            if ($obsLimpa === '') {
+                $obsLimpa = null;
+            }
+
+            $update = [
+                'dataEntrega' => $dataEntrega,
+            ];
+            if ($this->db->field_exists('entregue_em', 'os')) {
+                $update['entregue_em'] = $dataHora;
+            }
+            if ($this->db->field_exists('entregue_por', 'os')) {
+                $update['entregue_por'] = $operadorId;
+            }
+            if ($this->db->field_exists('entrega_legado', 'os')) {
+                $update['entrega_legado'] = 0;
+            }
+            if ($this->db->field_exists('entrega_origem', 'os')) {
+                $update['entrega_origem'] = $correcaoLegado ? 'correcao_administrativa' : 'operador';
+            }
+            if ($this->db->field_exists('entrega_observacao', 'os')) {
+                $update['entrega_observacao'] = $obsLimpa;
+            }
+
+            // Preserva status operacional, faturado, lancamento e financeiro 100% intocados!
+            if (! $this->db->where('idOs', $idOs)->update('os', $update)) {
+                throw new RuntimeException('Falha ao gravar dataEntrega na OS.');
+            }
+
+            if ($this->db->table_exists('os_entrega_historico')) {
+                $eventoEntrega = [
+                    'os_id' => $idOs,
+                    'evento' => $correcaoLegado ? 'correcao' : 'entrega',
+                    'data_entrega' => $dataEntrega,
+                    'data_hora' => $dataHora,
+                    'usuarios_id' => $operadorId,
+                    'status_operacional' => $statusOperacionalAtual,
+                    'origem' => $correcaoLegado ? 'correcao_administrativa' : 'operador',
+                    'observacao' => $obsLimpa,
+                    'criado_em' => $dataHora,
+                ];
+                if (! $this->db->insert('os_entrega_historico', $eventoEntrega)) {
+                    throw new RuntimeException('Falha ao registrar histórico da entrega física.');
+                }
+            }
+
+            // Libera eventual ocupação operacional pertinente na agenda sem fabricar conclusão técnica (T39).
+            $resultadoAgenda = $compromissoService->registrarRetiradaFisica($idOs, [
+                'usuarios_id' => $operadorId,
+                'data_entrega' => $dataEntrega,
+            ]);
+            if (! ($resultadoAgenda['ok'] ?? false)) {
+                throw new RuntimeException('Falha ao atualizar agenda na entrega física: ' . (string) ($resultadoAgenda['mensagem'] ?? 'erro'));
+            }
+
+            if (! $this->db->trans_status()) {
+                throw new RuntimeException('Erro transacional ao confirmar a entrega física.');
+            }
+            if (! $this->db->trans_commit()) {
+                throw new RuntimeException('Falha ao confirmar commit da entrega física.');
+            }
+
+            $msg = $correcaoLegado
+                ? 'Data efetiva da entrega legada registrada em ' . dataBr($dataEntrega) . '.'
+                : 'Entrega física registrada em ' . dataBr($dataEntrega) . '. O status operacional (' . $statusOperacionalAtual . ') e o faturamento foram preservados.';
+            if ($statusNaoConclusivo) {
+                $msg .= ' A entrega física não altera o status operacional nem registra conclusão técnica.';
+            }
+
+            return [
+                'ok' => true,
+                'status' => 200,
+                'ja_entregue' => false,
+                'dataEntrega' => $dataEntrega,
+                'dataEntregaBr' => dataBr($dataEntrega),
+                'entregueEm' => $dataHora,
+                'operadorId' => $operadorId,
+                'statusOperacional' => $statusOperacionalAtual,
+                'statusNaoConclusivo' => $statusNaoConclusivo,
+                'agenda' => $resultadoAgenda,
+                'message' => $msg,
+            ];
+        } catch (Throwable $e) {
+            $this->db->trans_rollback();
+            log_message('error', 'Falha transacional ao registrar entrega física da OS ' . $idOs . ': ' . $e->getMessage());
+
+            return [
+                'ok' => false,
+                'status' => 500,
+                'message' => 'Não foi possível registrar a entrega física. Nenhuma alteração foi mantida.',
+            ];
+        } finally {
+            if ($lockAgendaPreparado && method_exists($compromissoService, 'encerrarEdicaoOs')) {
+                $compromissoService->encerrarEdicaoOs();
+            }
+        }
     }
 
     /** Atualiza somente o snapshot de garantia de um vínculo da OS, com lock. */

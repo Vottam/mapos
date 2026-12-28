@@ -118,7 +118,7 @@ $totalProdutos = 0; ?>
                             <td style="text-align: right">
                                 OS #: <?= $result->idOs ?><br>
                                 Data Inicial: <?= date('d/m/Y', strtotime($result->dataInicial)); ?> <br>
-                                Data Final: <?= $result->dataFinal ? date('d/m/Y', strtotime($result->dataFinal)) : ''; ?>
+                                Data prometida: <?= $result->dataFinal ? date('d/m/Y', strtotime($result->dataFinal)) : 'Sem data'; ?>
                             </td>
                         </tr>
                     </table>

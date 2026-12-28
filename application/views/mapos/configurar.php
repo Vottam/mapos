@@ -48,6 +48,7 @@ $campo = static function (string $nome, array $def) use ($valores, $errosDeCampo
             'placeholder' => $valor['definido'] ? '••••••••' : null,
             'help' => $valor['definido'] ? 'Definida. Deixe em branco para manter.' : 'Ainda não definida.',
             'attrs' => ['maxlength' => $def['max'] ?? 255]]),
+        'acao' => component('button', ['label' => $def['rotulo'], 'icon' => 'calendar-days', 'variant' => 'outline', 'href' => site_url('mapos/calendarioOperacional'), 'attrs' => ['title' => (string) ($def['ajuda'] ?? '')]]),
         'gerar_jwt' => component('checkbox', ['name' => $nome, 'id' => $id, 'value' => '1', 'label' => $def['rotulo'], 'help' => $def['ajuda'] ?? null]),
         'numero' => component('input', ['name' => $nome, 'id' => $id, 'label' => $def['rotulo'], 'value' => $valor, 'error' => $erro, 'help' => $def['ajuda'] ?? null, 'attrs' => ['inputmode' => 'numeric', 'pattern' => '\d*', 'maxlength' => $def['max'] ?? 10, 'data-msg-invalido' => 'Use só números.']]),
         default => component('input', ['name' => $nome, 'id' => $id, 'label' => $def['rotulo'], 'value' => $valor, 'required' => $def['obrigatorio'] ?? false, 'error' => $erro, 'help' => $def['ajuda'] ?? null, 'attrs' => ['maxlength' => $def['max'] ?? 255, 'data-msg-vazio' => 'Preencha este campo.']]),

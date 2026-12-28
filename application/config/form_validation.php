@@ -204,6 +204,16 @@ $config = [
             'rules' => 'trim',
         ],
         [
+            'field' => 'dataPrometida',
+            'label' => 'Data prometida ao cliente',
+            'rules' => 'trim',
+        ],
+        [
+            'field' => 'urgente',
+            'label' => 'Serviço urgente',
+            'rules' => 'trim|in_list[0,1]',
+        ],
+        [
             'field' => 'garantia',
             'label' => 'Garantia',
             'rules' => 'trim|numeric',

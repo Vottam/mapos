@@ -39,7 +39,7 @@ function executarSemMarcarManual(raiz, callback) {
     }
 }
 
-function preencherCampos(raiz, item, { preservarManuais = false, incluirSerial = true, origem = 'select' } = {}) {
+export function preencherCampos(raiz, item, { preservarManuais = false, incluirSerial = true, origem = 'select' } = {}) {
     const conflitos = [];
     const campos = incluirSerial ? CAMPOS_EQUIPAMENTO : CAMPOS_AUTOPREENCHIVEIS;
     executarSemMarcarManual(raiz, () => {
@@ -50,14 +50,24 @@ function preencherCampos(raiz, item, { preservarManuais = false, incluirSerial =
             }
             const valorAtual = String(campo.value ?? '');
             const valorAutopreenchido = String(campo.dataset.equipamentoAutopreenchido ?? '');
-            const manual = preservarManuais
-                && campo.dataset.equipamentoManual === 'true'
+            const manual = campo.dataset.equipamentoManual === 'true'
+                && valorAtual !== ''
                 && valorAtual !== valorAutopreenchido;
-            if (manual) {
+            const valor = String(item?.[chave] ?? '');
+            // Regra central: o que o operador digitou NUNCA é apagado em silêncio.
+            //   - entrada vazia sobre campo manual  => preserva e reporta;
+            //   - consulta automática por serial (preservarManuais) => preserva e reporta;
+            //   - valor não vazio vindo de escolha explícita no select => substitui, porque
+            //     foi o próprio operador quem pediu aquele cadastro.
+            // A checagem antiga só preservava quando `preservarManuais` era pedido, então o
+            // caminho mais comum — trocar o select para "Novo equipamento" ou o re-carregar
+            // da lista — limpava tipo/marca/modelo digitados. Era isso que gravava
+            // "Não informado" + marca/modelo nulos + serial SN00<idOs> no banco: a assinatura
+            // exata das OS 1293/1295 do proprietário.
+            if (manual && (valor === '' || preservarManuais)) {
                 conflitos.push(chave);
                 continue;
             }
-            const valor = String(item?.[chave] ?? '');
             campo.value = valor;
             if (origem === 'lookup' && item) {
                 campo.dataset.equipamentoAutopreenchido = valor;
@@ -66,7 +76,9 @@ function preencherCampos(raiz, item, { preservarManuais = false, incluirSerial =
             } else {
                 delete campo.dataset.equipamentoAutopreenchido;
                 delete campo.dataset.equipamentoAutopreenchidoAtivo;
-                delete campo.dataset.equipamentoManual;
+                if (valor !== '') {
+                    delete campo.dataset.equipamentoManual;
+                }
             }
         }
     });
@@ -74,7 +86,7 @@ function preencherCampos(raiz, item, { preservarManuais = false, incluirSerial =
     return conflitos;
 }
 
-function limparCamposAutopreenchidos(raiz) {
+export function limparCamposAutopreenchidos(raiz) {
     executarSemMarcarManual(raiz, () => {
         for (const chave of CAMPOS_AUTOPREENCHIVEIS) {
             const campo = campoPorChave(raiz, chave);
@@ -88,9 +100,7 @@ function limparCamposAutopreenchidos(raiz) {
             }
             delete campo.dataset.equipamentoAutopreenchido;
             delete campo.dataset.equipamentoAutopreenchidoAtivo;
-            if (!manual) {
-                delete campo.dataset.equipamentoManual;
-            }
+            // nunca: delete campo.dataset.equipamentoManual enquanto o valor é do operador
         }
     });
 }

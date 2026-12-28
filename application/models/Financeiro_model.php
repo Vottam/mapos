@@ -730,6 +730,12 @@ class Financeiro_model extends CI_Model
 
         $faturadas = $this->db->select('idOs, status')->where('lancamento', $id)->get('os')->result();
         foreach ($faturadas as $os) {
+            // Desfaturamento devolve o status para `Finalizado`: é efeito
+            // ADMINISTRATIVO do lançamento excluído, não um equipamento que acabou
+            // de ficar pronto. Por isso este caminho NÃO registra finalização
+            // técnica — fazer isso inventaria um momento de conclusão a partir da
+            // exclusão de uma cobrança. Uma finalização já existente permanece
+            // intacta (a UNIQUE por ciclo aberto cuida disso).
             $this->osModel()->registrarStatus((int) $os->idOs, $os->status, 'Finalizado', $usuario);
         }
         $this->db->set('lancamento', null)->set('faturado', 0)->set('status', 'Finalizado')

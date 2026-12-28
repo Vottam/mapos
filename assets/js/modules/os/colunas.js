@@ -9,12 +9,13 @@ export const DEFAULT_VISIBLE = Object.freeze([
     'marca',
     'modelo',
     'data_inicial',
-    'data_final',
+    'data_prometida',
     'vencimento_garantia',
     'valor_total',
     'vt_faturado',
     'valor_liquido',
     'status',
+    'entrega',
     'acoes',
 ]);
 
@@ -37,18 +38,44 @@ export function normalizarSelecao(selecao, ids, padrao = DEFAULT_VISIBLE) {
     return ids.filter((id) => permitidos.has(id) && solicitados.has(id));
 }
 
-function lerPreferencia(chave, ids, padrao) {
+function lerPreferencia(chave, ids, padrao, novasPadrao = []) {
     try {
         const valor = globalThis.localStorage?.getItem(chave);
-        return normalizarSelecao(valor === null ? null : lerJsonLista(valor), ids, padrao);
+        if (valor === null) {
+            return normalizarSelecao(null, ids, padrao);
+        }
+        const salvo = lerJsonLista(valor);
+        const base = normalizarSelecao(salvo, ids, padrao);
+        if (novasPadrao.length === 0) {
+            return base;
+        }
+        // Preserva integralmente as preferências já salvas pelo usuário e ativa
+        // apenas colunas recém-introduzidas ainda não apresentadas (UX-04 / T33 / T34).
+        const chaveIntroduzidas = `${chave}:introduzidas`;
+        const jaIntroduzidas = lerJsonLista(globalThis.localStorage?.getItem(chaveIntroduzidas));
+        const ausentes = novasPadrao.filter((id) => ids.includes(id) && !jaIntroduzidas.includes(id));
+        if (ausentes.length === 0) {
+            return base;
+        }
+        const merged = normalizarSelecao([...base, ...ausentes], ids, padrao);
+        try {
+            globalThis.localStorage?.setItem(chaveIntroduzidas, JSON.stringify([...new Set([...jaIntroduzidas, ...novasPadrao])]));
+        } catch {
+            // Mantém em memória quando storage indisponível.
+        }
+        return merged;
     } catch {
         return normalizarSelecao(null, ids, padrao);
     }
 }
 
-function gravarPreferencia(chave, selecao) {
+function gravarPreferencia(chave, selecao, novasPadrao = []) {
     try {
         globalThis.localStorage?.setItem(chave, JSON.stringify(selecao));
+        if (novasPadrao.length > 0) {
+            const atuais = lerJsonLista(globalThis.localStorage?.getItem(`${chave}:introduzidas`));
+            globalThis.localStorage?.setItem(`${chave}:introduzidas`, JSON.stringify([...new Set([...atuais, ...novasPadrao])]));
+        }
     } catch {
         // O padrão continua ativo enquanto localStorage estiver indisponível.
     }
@@ -129,8 +156,9 @@ export default function iniciar(raiz) {
 
     const ids = lerJsonLista(raiz.dataset.osColunaIds);
     const padrao = normalizarSelecao(lerJsonLista(raiz.dataset.osColunasPadrao), ids, DEFAULT_VISIBLE);
+    const novasPadrao = lerJsonLista(raiz.dataset.osColunasNovas);
     const chave = raiz.dataset.osStorageKey || 'mapos:v5:os:listagem:colunas:v2';
-    let selecao = lerPreferencia(chave, ids, padrao);
+    let selecao = lerPreferencia(chave, ids, padrao, novasPadrao);
     const definirPainelAberto = configurarPainel(raiz);
 
     atualizarEstado(raiz, tabela, ids, selecao, padrao);
@@ -149,13 +177,13 @@ export default function iniciar(raiz) {
             conjunto.delete(id);
         }
         selecao = normalizarSelecao([...conjunto], ids, padrao);
-        gravarPreferencia(chave, selecao);
+        gravarPreferencia(chave, selecao, novasPadrao);
         atualizarEstado(raiz, tabela, ids, selecao, padrao);
     });
 
     raiz.querySelector('[data-os-restaurar]')?.addEventListener('click', () => {
         selecao = normalizarSelecao(padrao, ids, DEFAULT_VISIBLE);
-        gravarPreferencia(chave, selecao);
+        gravarPreferencia(chave, selecao, novasPadrao);
         atualizarEstado(raiz, tabela, ids, selecao, padrao);
         definirPainelAberto(true);
     });

@@ -82,7 +82,8 @@ class Garantias_model extends CI_Model
 
     public function getByIdOsGarantia($id)
     {
-        $this->db->select('garantias.*, clientes.nomeCliente, os.idOS as idOs, os.dataFinal as osDataFinal, os.dataEntrega as osDataEntrega, os.status as osStatus,
+        $extraOs = $this->db->field_exists('status_legado_original', 'os') ? ', os.status_legado_original as osStatusLegadoOriginal' : '';
+        $this->db->select('garantias.*, clientes.nomeCliente, os.idOS as idOs, os.dataFinal as osDataFinal, os.dataEntrega as osDataEntrega, os.status as osStatus' . $extraOs . ',
          usuarios.telefone as tecnicoTelefone, usuarios.email as tecnicoEmail, usuarios.nome as tecnicoName');
         $this->db->from('garantias');
         $this->db->join('os', 'os.garantias_id = garantias.idGarantias');

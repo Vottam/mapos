@@ -21,6 +21,7 @@ class ClientOsController extends REST_Controller
         $this->load->library('format');
         $this->load->model('mapos_model');
         $this->load->model('os_model');
+        $this->load->library('Os_compromisso_service');
     }
 
     public function Index_get()
@@ -170,42 +171,66 @@ class ClientOsController extends REST_Controller
 
         $usuarioId = $usuario->usuarios_id ?? $usuario->idUsuarios;
 
+        $statusEnviadoCliente = trim((string) $this->input->post('status', true));
+        if ($statusEnviadoCliente !== '' && ! osStatusOperacionalValido($statusEnviadoCliente)) {
+            $this->response([
+                'status' => false,
+                'message' => 'Status operacional inválido na abertura de OS. ' . osMensagemStatusNaoAtribuivel($statusEnviadoCliente),
+            ], REST_Controller::HTTP_UNPROCESSABLE_ENTITY);
+            return;
+        }
+
         $data = [
             'dataInicial' => date('Y-m-d'),
             'clientes_id' => $this->logged_client()->usuario->idClientes,
             'usuarios_id' => $usuarioId,
-            'dataFinal' => date('Y-m-d'),
+            // §5/§7: mesma regra do portal — a API de cliente não inventa `dataFinal`;
+            // o prazo entra pela promessa canônica e a coluna é projeção dela.
             'descricaoProduto' => $this->security->xss_clean($this->input->post('descricaoProduto')),
             'defeito' => $this->security->xss_clean($this->input->post('defeito')),
-            'status' => 'Aberto',
+            'status' => $statusEnviadoCliente !== '' ? $statusEnviadoCliente : 'Aberto',
             'observacoes' => $this->security->xss_clean($this->input->post('observacoes')),
             'faturado' => 0,
             'garantia_modelo' => 'por_item',
         ];
 
-        $osId = $this->Conecte_model->add('os', $data, true);
-
+        $compromissoService = new Os_compromisso_service(['db' => $this->db]);
+        $prometidaRaw = $this->input->post('dataPrometida', true);
+        $prometida = osDataParaBanco($prometidaRaw);
+        if ($prometidaRaw !== null && trim((string) $prometidaRaw) !== '' && $prometida === null) {
+            $this->response(['status'=>false,'message'=>'Data prometida inválida. Use AAAA-MM-DD.','code'=>'data_invalida'], REST_Controller::HTTP_BAD_REQUEST);
+            return;
+        }
+        $prometida ??= ($compromissoService->sugerirData()['data'] ?? null);
+        $criada = $compromissoService->criarOsComCompromisso($data, [
+            'data' => $prometida,
+            'etapa' => $this->input->post('etapaCompromisso', true) ?: 'diagnostico',
+            'urgente' => $this->input->post('urgente', true) === '1',
+            'usuarios_id' => (int) $usuarioId,
+        ]);
+        if (! ($criada['ok'] ?? false)) {
+            $this->response([
+                'status' => false,
+                'message' => (string) ($criada['mensagem'] ?? 'Não foi possível criar OS e promessa.'),
+                'code' => $criada['codigo'] ?? 'os_commitment_create_failed',
+                'suggested_date' => $criada['sugestao']['data'] ?? null,
+            ], REST_Controller::HTTP_CONFLICT);
+            return;
+        }
+        $osId = (int) $criada['os_id'];
         $this->load->model('Audit_model');
-        $log_data = [
+        $this->Audit_model->add([
             'Usuario' => '[APP]',
             'tarefa' => 'Cliente ' . $this->logged_client()->usuario->nomeCliente . " Adicionou uma OS Nº {$osId} pelo APP",
             'data' => date('Y-m-d'),
             'hora' => date('H:i:s'),
-            'ip' => $_SERVER['REMOTE_ADDR']
-        ];
-        $this->Audit_model->add($log_data);
-            
-        if (is_numeric($osId)) {
-            $this->response([
-                'status' => true,
-                'message' => 'Ordem de serviço criada com sucesso.',
-                'os_id' => $osId,
-            ], REST_Controller::HTTP_CREATED);
-        } else {
-            $this->response([
-                'status' => false,
-                'message' => 'Ocorreu um erro ao criar a ordem de serviço.',
-            ], REST_Controller::HTTP_INTERNAL_SERVER_ERROR);
-        }
+            'ip' => $_SERVER['REMOTE_ADDR'] ?? '',
+        ]);
+        $this->response([
+            'status' => true,
+            'message' => 'Ordem de serviço criada com promessa registrada.',
+            'os_id' => $osId,
+            'compromisso' => $criada['compromisso'] ?? null,
+        ], REST_Controller::HTTP_CREATED);
     }
 }

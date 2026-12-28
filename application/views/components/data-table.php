@@ -64,6 +64,7 @@ foreach ($columns as $chave => $coluna) {
     if (isset($coluna['render']) && ! is_callable($coluna['render'])) {
         throw new InvalidArgumentException('O render de uma coluna de data-table deve ser chamável.');
     }
+    $alignExplicito = array_key_exists('align', $coluna);
     $coluna['align'] ??= 'left';
     if (isset($coluna['hide_until']) && ! isset(DATA_TABLE_ESCONDER[$coluna['hide_until']])) {
         throw new InvalidArgumentException('hide_until de coluna aceita md, lg, xl ou 2xl.');
@@ -71,11 +72,19 @@ foreach ($columns as $chave => $coluna) {
     if (! in_array($coluna['align'], ['left', 'center', 'right'], true)) {
         throw new InvalidArgumentException('align de coluna aceita left, center ou right.');
     }
+    // Guarda se o alinhamento foi DECLARADO pela tela: um align explícito é
+    // respeitado; só o padrão é que depende da posição da coluna.
+    $coluna['align_explicito'] = $alignExplicito;
     $colunas[] = $coluna;
 }
 
+// Alinhamento padrão da última coluna (Ações) é à direita, mas um alinhamento
+// DECLARADO pela tela é sempre respeitado: datas, valores monetários e a coluna
+// Entrega precisam do alinhamento que a listagem definiu.
 foreach ($colunas as $indice => &$colunaItem) {
-    $colunaItem['align'] = $indice === array_key_last($colunas) ? 'right' : 'left';
+    if (empty($colunaItem['align_explicito'])) {
+        $colunaItem['align'] = $indice === array_key_last($colunas) ? 'right' : 'left';
+    }
 }
 unset($colunaItem);
 
@@ -113,7 +122,14 @@ $atributos = [
         <thead class="bg-surface-subtle text-xs font-semibold tracking-[0.35px] text-muted uppercase max-sm:sr-only">
             <tr>
                 <?php foreach ($colunas as $coluna) { ?>
-                    <th scope="col" class="<?= e(componenteClasses($dense ? 'px-3 py-2' : 'px-4 py-3', $alinhamentos[$coluna['align']], 'border-b border-border whitespace-nowrap', DATA_TABLE_ESCONDER[$coluna['hide_until'] ?? ''] ?? null)) ?>"><?= e($coluna['label']) ?></th>
+                    <?php
+                    // A classe semântica da coluna (.os-col-*) precisa estar TAMBÉM no
+                    // <th>: com table-layout:fixed a largura de cada coluna é derivada
+                    // da PRIMEIRA linha (o cabeçalho). Sem a classe aqui, todas as
+                    // colunas recebiam exatamente a mesma largura e as larguras
+                    // declaradas no CSS nunca entravam em vigor.
+                    ?>
+                    <th scope="col" class="<?= e(componenteClasses($dense ? 'px-3 py-2' : 'px-4 py-3', $alinhamentos[$coluna['align']], 'border-b border-border whitespace-nowrap', DATA_TABLE_ESCONDER[$coluna['hide_until'] ?? ''] ?? null, $coluna['class'] ?? null)) ?>"><?= e($coluna['label']) ?></th>
                 <?php } ?>
             </tr>
         </thead>
