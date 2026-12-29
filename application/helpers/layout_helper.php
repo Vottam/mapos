@@ -314,7 +314,7 @@ if (! function_exists('layoutAssetVersion')) {
      */
     function layoutAssetVersion(): string
     {
-        return 'mapos-534-hom232425-20261228-r2';
+        return 'mapos-534-commitment-validation-20261228-r1';
     }
 }
 

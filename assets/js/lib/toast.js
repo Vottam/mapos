@@ -7,8 +7,8 @@
 // [data-toast-region] da página; sem ela, uma região é criada no <body>.
 // As classes repetem as do partial PHP: se mudar uma, mude a outra.
 
-import iniciarToast from '../modules/componentes/toast.js?v=mapos-534-hom232425-20261228-r2';
-import { criarIcone } from './icone.js?v=mapos-534-hom232425-20261228-r2';
+import iniciarToast from '../modules/componentes/toast.js?v=mapos-534-commitment-validation-20261228-r1';
+import { criarIcone } from './icone.js?v=mapos-534-commitment-validation-20261228-r1';
 
 // variante → [ícone Lucide, cor]
 export const VARIANTES = {

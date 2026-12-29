@@ -817,6 +817,23 @@ class Os_compromisso_service
         return false;
     }
 
+    /** Última data prometida registrada, inclusive compromisso já encerrado. */
+    public function ultimaPromessaRegistrada(int $idOs): ?string
+    {
+        if (! is_object($this->modelo) || $idOs < 1) {
+            return null;
+        }
+        $linhas = $this->modelo->compromissosPorOs($idOs);
+        for ($i = count($linhas) - 1; $i >= 0; $i--) {
+            $data = $this->normalizarData($linhas[$i]['data_comprometida'] ?? null);
+            if ($data !== null) {
+                return $data;
+            }
+        }
+
+        return null;
+    }
+
     /** @return list<array<string,mixed>> */
     public function compromissosDaOs(int $idOs): array
     {
@@ -1093,6 +1110,40 @@ class Os_compromisso_service
         }
 
         $urgente = $this->entradaEhUrgente($entrada, $os);
+
+        // A data vigente, mesmo vencida, é um fato histórico já reservado e não
+        // uma promessa nova. Reconheça a igualdade normalizada ANTES da validação
+        // de passado, calendário e capacidade; esses gates só valem ao criar ou
+        // realmente mover a promessa. Uma edição comum não pode renegociar à força.
+        if (is_array($ativa)) {
+            $ativaData = $this->normalizarData($ativa['data_comprometida'] ?? null);
+            if ($ativaData === $data) {
+                if ($urgente === ((string) ($ativa['urgencia'] ?? '') === self::URGENCIA_URGENTE)) {
+                    return $this->ok('preservado', 'Compromisso de ' . $ativa['data_comprometida'] . ' mantido.', ['compromisso' => $ativa]);
+                }
+
+                $excedente = $this->ocupacaoExcedida($ativa);
+                $mudanca = [
+                    'urgencia' => $urgente ? self::URGENCIA_URGENTE : self::URGENCIA_NORMAL,
+                    'sobre_reserva' => $urgente && $excedente['ocupacao'] >= $excedente['capacidade'] ? 1 : 0,
+                ];
+
+                return $this->transacaoComDias([$data], $idOs, function () use ($idOs, $ativa, $mudanca, $entrada, $urgente): array {
+                    if (! $this->modelo->atualizarCompromisso((int) $ativa['id'], $mudanca)) {
+                        return $this->falha('Falha ao atualizar a urgência do compromisso.');
+                    }
+                    if (! $this->modelo->inserirTransicao($this->transicao($ativa, 'urgencia', (string) $ativa['estado'], (string) $ativa['estado'], $urgente ? 'Urgência marcada sem mudar a data prometida.' : 'Urgência removida sem mudar a data prometida.', $this->normalizarUsuario($entrada['usuarios_id'] ?? null)))) {
+                        return $this->falha('Falha ao registrar a alteração de urgência.');
+                    }
+                    if (! $this->modelo->marcarUrgenciaOs($idOs, $urgente)) {
+                        return $this->falha('Falha ao atualizar o indicador de urgência da OS.');
+                    }
+
+                    return $this->ok('atualizado', 'Urgência ajustada; a data prometida permaneceu.', []);
+                });
+            }
+        }
+
         $validacao = $this->validarData($data, $urgente);
         if (! $validacao['ok']) {
             return $validacao;

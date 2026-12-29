@@ -19,6 +19,7 @@ import {
     acordoDeclarado,
     payloadDaTrilha,
     normalizarData,
+    statusEhTerminal,
     iniciarNegociacaoPromessa,
 } from '../../assets/js/modules/os/negociacao-promessa.js';
 
@@ -71,6 +72,15 @@ test('payloadDaTrilha nunca fabrica confirmação do cliente', () => {
     });
     // §3-D: sem acordo o POST não leva promessa nova nem acordo.
     assert.equal(payloadDaTrilha({ ...t, situacao: 'cliente_nao_localizado' }).acordo_cliente, '');
+});
+
+test('statusEhTerminal reconhece apenas os três encerramentos e não abre revisão', () => {
+    for (const status of ['Finalizado', 'Cancelado', 'Sem Conserto']) {
+        assert.equal(statusEhTerminal(status), true, `${status} é terminal`);
+    }
+    for (const status of ['Aberto', 'Orçamento', 'Em Andamento', 'Aguardando Peças']) {
+        assert.equal(statusEhTerminal(status), false, `${status} não é terminal`);
+    }
 });
 
 // ---------------------------------------------------------------- DOM mínimo real

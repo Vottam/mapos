@@ -49,6 +49,29 @@ class Os_revisao_compromisso_status
         return mb_strtolower(trim((string) $status), 'UTF-8');
     }
 
+    /** Normaliza datas para comparar promessa persistida e valor submetido. */
+    public static function normalizarDataPromessa(?string $data): ?string
+    {
+        require_once APPPATH . 'libraries/Os_compromisso_prazo.php';
+
+        return Os_compromisso_prazo::normalizarData($data);
+    }
+
+    /**
+     * Uma data só é promessa nova/alterada quando o valor submetido, normalizado,
+     * difere da última promessa persistida. Campo presente, hydration e conversão
+     * de formato não são alteração. Sem valor persistido, uma data válida é nova.
+     */
+    public static function promessaAlterada(?string $persistida, ?string $submetida): bool
+    {
+        $nova = self::normalizarDataPromessa($submetida);
+        if ($nova === null) {
+            return false;
+        }
+
+        return self::normalizarDataPromessa($persistida) !== $nova;
+    }
+
     /** O status informado é um dos dois que exigem revisão de compromisso? */
     public static function statusExigeRevisao(?string $status): bool
     {

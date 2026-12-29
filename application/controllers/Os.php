@@ -858,16 +858,33 @@ class Os extends MY_Controller
             }
             $data = $this->os_model->dadosDaTransicaoDeEntrega($data, $os);
 
-            // Campos canônicos do compromisso: dataFinal continua sendo a previsão
-            // legada; somente dataPrometida solicita uma nova promessa/renegociação.
+            // Campos canônicos do compromisso: a data só é nova quando difere do banco.
             $this->load->library('Os_compromisso_service');
+            require_once APPPATH . 'libraries/Os_revisao_compromisso_status.php';
+            require_once APPPATH . 'libraries/Os_encerramento_operacional.php';
             $compromissoService = new Os_compromisso_service(['db' => $this->db]);
             $promessaBruta = $this->input->post('dataPrometida');
             if ($promessaBruta !== null && trim((string) $promessaBruta) !== '' && $dataPrometidaPostada === null && ! $ehPropostaSemAceite) {
                 $this->data['custom_error'] = '<div class="form_error"><p>Data prometida inválida. Use AAAA-MM-DD.</p></div>';
             }
-            $compromissoAntes = $compromissoService->compromissoAtivo((int) $this->input->post('idOs'));
             $dataPrometidaPostada = $this->normalizarDataPrometidaPost();
+            $compromissoAntes = $compromissoService->compromissoAtivo((int) $this->input->post('idOs'));
+            $ultimaPromessa = $compromissoService->ultimaPromessaRegistrada((int) $this->input->post('idOs'));
+            $persistida = is_array($compromissoAntes)
+                ? (string) ($compromissoAntes['data_comprometida'] ?? '')
+                : ($ultimaPromessa ?? (string) ($os->dataFinal ?? ''));
+            $promessaAlteradaNoEnvio = Os_revisao_compromisso_status::promessaAlterada(
+                $persistida !== '' ? $persistida : null,
+                $dataPrometidaPostada
+            );
+            $statusTerminal = Os_encerramento_operacional::ehTerminal((string) $statusNovo);
+            $alteracaoDataIgnoradaNoEncerramento = $statusTerminal && $promessaAlteradaNoEnvio;
+            if ($alteracaoDataIgnoradaNoEncerramento) {
+                $dataPrometidaPostada = null;
+                $promessaAlteradaNoEnvio = false;
+            } elseif (! $promessaAlteradaNoEnvio && $persistida !== '') {
+                $dataPrometidaPostada = null;
+            }
             $urgenteAntes = (int) ($os->urgente ?? 0) === 1;
             $urgentePostada = (int) ($data['urgente'] ?? 0) === 1;
             // Regularização de OS legada pendente: declarada ANTES da revisão de etapa,
@@ -880,9 +897,7 @@ class Os extends MY_Controller
             // muda: criar a primeira promessa de uma OS legada é regularização,
             // não renegociação (F03).
             $situacaoPostada = mb_strtolower(trim((string) $this->input->post('situacao_negociacao')), 'UTF-8');
-            $renegociacao = is_array($compromissoAntes)
-                && $dataPrometidaPostada !== null
-                && (string) $compromissoAntes['data_comprometida'] !== $dataPrometidaPostada;
+            $renegociacao = is_array($compromissoAntes) && $promessaAlteradaNoEnvio;
             $ehPropostaSemAceite = $renegociacao
                 && $situacaoPostada === Os_compromisso_service::SITUACAO_PENDENCIA
                 && $this->input->post('acordo_cliente') !== '1';
@@ -927,8 +942,7 @@ class Os extends MY_Controller
             // Fluxo Único (§8/A25): se a promessa JÁ muda neste mesmo envio (renegociação
             // ou primeira promessa), a decisão consciente é o próprio fluxo de negociação —
             // nenhum segundo modal, nenhum segundo registro.
-            $promessaAlteradaNoEnvio = ($renegociacao && empty($this->data['renegociacao_incompleta']))
-                || ($dataPrometidaPostada !== null && ! is_array($compromissoAntes));
+            $promessaAlteradaNoEnvio = $promessaAlteradaNoEnvio && empty($this->data['renegociacao_incompleta']);
             $revisaoResolvida = ! $revisaoExigida
                 || Os_revisao_compromisso_status::decisaoResolve(
                     $decisaoRevisao,
@@ -1026,6 +1040,7 @@ class Os extends MY_Controller
                                 'revisao_exigida' => $revisaoExigida,
                                 'revisao_decisao' => $decisaoRevisao,
                                 'promessa_alterada_no_envio' => $promessaAlteradaNoEnvio,
+                                'alteracao_data_ignorada_no_encerramento' => $alteracaoDataIgnoradaNoEncerramento,
                                 'regularizacao_legado' => $regularizacaoStatusLegado,
                                 'revisao_motivo' => (string) $this->input->post('revisao_compromisso_motivo'),
                                 'revisao_motivo_chave' => (string) $this->input->post('revisao_compromisso_motivo_chave'),
@@ -1080,7 +1095,11 @@ class Os extends MY_Controller
                     $this->notificarStatusOSUmaVez((int) $idOs, (string) $statusNovo, $remetentes, $eventId, $emitente);
                 }
 
-                $this->session->set_flashdata('success', 'Os editada com sucesso!');
+                $mensagemSucesso = 'Os editada com sucesso!';
+                if (! empty($this->data['alteracao_data_ignorada_no_encerramento'])) {
+                    $mensagemSucesso .= ' A promessa original foi preservada; a nova data não foi aplicada ao encerramento.';
+                }
+                $this->session->set_flashdata('success', $mensagemSucesso);
                 log_info('Alterou uma OS. ID: ' . $this->input->post('idOs'));
                 redirect(site_url('os/editar/') . $this->input->post('idOs'));
             } else {
@@ -1238,7 +1257,7 @@ class Os extends MY_Controller
 
         $usuarioEdicao = (int) $this->session->userdata('id_admin') ?: null;
         $compromissoResultado = ['ok' => true, 'codigo' => 'preservado'];
-        $precisaCompromisso = $dataPrometidaPostada !== null
+        $precisaCompromisso = (bool) ($revisaoEtapa['promessa_alterada_no_envio'] ?? false)
             || (is_array($compromissoAntes) && $urgenteAntes !== $urgentePostada);
         if ($precisaCompromisso) {
             $compromissoResultado = $compromissoService->garantirCompromisso($idOsEditada, [

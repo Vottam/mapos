@@ -2,8 +2,8 @@
 // Reutiliza a fila serializada já aprovada em Vendas; não envia o formulário
 // completo da OS nem altera quantidade, preço, desconto, estoque ou vínculos.
 
-import { GarantiasPendentes } from '../vendas/garantias-pendentes.js?v=mapos-534-hom232425-20261228-r2';
-import { post } from '../../lib/http.js?v=mapos-534-hom232425-20261228-r2';
+import { GarantiasPendentes } from '../vendas/garantias-pendentes.js?v=mapos-534-commitment-validation-20261228-r1';
+import { post } from '../../lib/http.js?v=mapos-534-commitment-validation-20261228-r1';
 
 const SELETOR_FORM = 'form[data-os-garantia-item]';
 const SELETOR_CAMPO = '[data-garantia-dias]';

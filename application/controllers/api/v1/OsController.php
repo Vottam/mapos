@@ -295,6 +295,8 @@ class OsController extends REST_Controller
 
         // Promessa/urgência canônicas: dataFinal continua a previsão legada.
         $this->load->library('Os_compromisso_service');
+        $this->load->library('Os_revisao_compromisso_status');
+        $this->load->library('Os_encerramento_operacional');
         $compromissoService = new Os_compromisso_service(['db' => $this->db]);
         $promessaBruta = $this->put('dataPrometida', true);
         $promessaPostada = osDataParaBanco($promessaBruta);
@@ -303,12 +305,28 @@ class OsController extends REST_Controller
             return;
         }
         $compromissoAntes = $compromissoService->compromissoAtivo((int) $id);
+        $ultimaPromessa = $compromissoService->ultimaPromessaRegistrada((int) $id);
+        $persistida = is_array($compromissoAntes)
+            ? (string) ($compromissoAntes['data_comprometida'] ?? '')
+            : ($ultimaPromessa ?? (string) ($os->dataFinal ?? ''));
+        $promessaAlteradaNoEnvio = Os_revisao_compromisso_status::promessaAlterada(
+            $persistida !== '' ? $persistida : null,
+            $promessaPostada
+        );
+        $statusTerminal = Os_encerramento_operacional::ehTerminal($statusNovo);
+        if ($statusTerminal && $promessaAlteradaNoEnvio) {
+            // Encerramento preserva a promessa original; não cria nem valida outra.
+            $promessaPostada = null;
+            $data['dataFinal'] = $os->dataFinal ?? null;
+            $promessaAlteradaNoEnvio = false;
+        } elseif (! is_array($compromissoAntes) && $persistida !== '' && ! $promessaAlteradaNoEnvio) {
+            // Valor histórico idêntico no PUT não é primeira reserva.
+            $promessaPostada = null;
+        }
         $urgentePostada = $this->put('urgente', true) === '1';
         // `acordo_cliente` só é obrigatório ao substituir uma promessa JÁ EXISTENTE.
         // Registrar a primeira promessa de uma OS legada é regularização (F03).
-        $renegociacao = is_array($compromissoAntes)
-            && $promessaPostada !== null
-            && (string) $compromissoAntes['data_comprometida'] !== $promessaPostada;
+        $renegociacao = is_array($compromissoAntes) && $promessaAlteradaNoEnvio;
         // A nova promessa operacional NÃO exige concordância prévia do cliente (missão
         // AUTOMATIC_COMMITMENT_REVIEW_ON_STATUS_TRANSITION, §6): a situação comercial
         // registra o fato real e o Radar separa aceite, pendência, recusa e sem contato.
@@ -357,8 +375,6 @@ class OsController extends REST_Controller
             && osStatusOperacionalValido($statusPut);
         $revisaoExigida = Os_revisao_compromisso_status::exigeRevisao($statusAnterior, $statusNovo, $regularizacaoStatusLegado);
         $decisaoRevisao = Os_revisao_compromisso_status::normalizarDecisao($this->put('revisao_compromisso', true));
-        $promessaAlteradaNoEnvio = $renegociacao
-            || ($promessaPostada !== null && ! is_array($compromissoAntes));
         if ($revisaoExigida && ! Os_revisao_compromisso_status::decisaoResolve($decisaoRevisao, $compromissoAntes, $promessaAlteradaNoEnvio)) {
             $this->response([
                 'status' => false,

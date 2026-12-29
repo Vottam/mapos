@@ -319,12 +319,16 @@ export async function iniciarCompromisso(raiz) {
     // OS não tem compromisso ativo e está mostrando a última promessa registrada.
     // Só vale enquanto o valor do campo continuar sendo aquele: se o operador digitar
     // outra data, aí sim é nova promessa e as regras normais voltam a valer.
+    // O status muda dentro da mesma edição; consultar o select a cada evento evita
+    // manter uma fotografia antiga do ciclo operacional.
+    const cicloEncerrado = () => {
+        const status = String(raiz.querySelector('select[name="status"]')?.value ?? '');
+        const terminal = status.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        return ['finalizado', 'cancelado', 'sem conserto'].includes(terminal);
+    };
     const ehPromessaEncerrada = (valorIso) => {
-        if (campo.dataset.promessaEncerrada !== '1') {
-            return false;
-        }
-
-        return vigente !== '' && normalizarData(valorIso) === normalizarData(vigente);
+        const igual = vigente !== '' && normalizarData(valorIso) === normalizarData(vigente);
+        return igual && (campo.dataset.promessaEncerrada === '1' || cicloEncerrado());
     };
     const comMarcaDeEncerrada = (situacao, valorIso) => {
         if (!ehPromessaEncerrada(valorIso)) {
@@ -389,7 +393,11 @@ export async function iniciarCompromisso(raiz) {
         const data = normalizarData(campo.value);
         if (data === null) {
             zona.hidden = true;
-
+            return;
+        }
+        if (cicloEncerrado() && ehPromessaEncerrada(data)) {
+            sequencia++;
+            pintarZona(zona, comMarcaDeEncerrada(classificarDia(null), data), urgenteMarcada(), data);
             return;
         }
         const minha = ++sequencia;
@@ -424,10 +432,17 @@ export async function iniciarCompromisso(raiz) {
         // A urgencia e a excecao de "hoje": desmarcar pode invalidar a data ja aceita.
         aplicarMinimo();
     });
+    const seletorStatus = raiz.querySelector('select[name="status"]');
+    seletorStatus?.addEventListener('change', () => {
+        aplicarMinimo();
+        // A entrada em estado terminal transforma a promessa vigente em histórico:
+        // atualiza a mensagem sem consultar vagas nem exigir data futura.
+        atualizar();
+    });
     campo.addEventListener('change', aplicarMinimo);
     campo.addEventListener('input', aplicarMinimo);
     aplicarMinimo();
-    if (normalizarData(campo.value) !== null) {
+    if (normalizarData(campo.value) !== null && !(cicloEncerrado() && ehPromessaEncerrada(campo.value))) {
         await atualizar();
     }
 }

@@ -105,6 +105,12 @@ export function statusExigeRevisao(status) {
     return STATUS_REVISAO.includes(normalizarStatus(status));
 }
 
+/** Terminais do ciclo operacional nunca acionam revisão/reserva de compromisso. */
+export function statusEhTerminal(status) {
+    const chave = normalizarStatus(status).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return ['finalizado', 'cancelado', 'sem conserto'].includes(chave);
+}
+
 /**
  * A transição anterior → novo exige revisão consciente da promessa?
  * Só em mudança EFETIVA para Orçamento/Aguardando Peças. Ingresso em Em Andamento,
@@ -379,8 +385,23 @@ export function iniciarNegociacaoPromessa(raiz) {
     let enviado = false;
     // Revisão consciente de etapa (AUTOMATIC_COMMITMENT_REVIEW_ON_STATUS_TRANSITION).
     const selectStatus = formulario.querySelector('select[name="status"]');
-    const revisaoAtiva = selectStatus?.dataset?.osRevisaoStatus === '1';
     const statusOriginal = String(selectStatus?.dataset?.osStatusAnterior ?? '').trim();
+    const marcaEncerramento = () => {
+        if (!campoData) return;
+        const atual = String(selectStatus?.value ?? '').trim();
+        const terminalAtual = statusEhTerminal(atual);
+        const terminalOriginal = statusEhTerminal(statusOriginal);
+        if (terminalAtual && !terminalOriginal) {
+            campoData.dataset.promessaEncerrada = '1';
+        } else if (terminalAtual && normalizarData(campoData.value) === normalizarData(vigente)) {
+            campoData.dataset.promessaEncerrada = '1';
+        } else {
+            campoData.dataset.promessaEncerrada = campoData.dataset.promessaEncerradaOriginal ?? '0';
+        }
+        campoData.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    selectStatus?.addEventListener('change', marcaEncerramento);
+    const revisaoAtiva = selectStatus?.dataset?.osRevisaoStatus === '1';
     const campoDecisaoRevisao = formulario.querySelector('[data-os-revisao-campo="revisao_compromisso_status"]');
     const campoMotivoRevisao = formulario.querySelector('[data-os-revisao-campo="revisao_compromisso_motivo"]');
     const campoMotivoChaveRevisao = formulario.querySelector('[data-os-revisao-campo="revisao_compromisso_motivo_chave"]');
@@ -738,8 +759,13 @@ export function iniciarNegociacaoPromessa(raiz) {
         // modal de revisão abre em vez de enviar um POST que o servidor recusaria.
         // Se a data TAMBÉM mudou, o fluxo único de negociação abaixo resolve os
         // dois em UMA confirmação (A25) — nunca dois modais consecutivos.
-        const dataMudou = exigeTrilha({ editando, vigenteIso: vigente, novaIso: campoData.value });
-        if (revisaoAtiva && editando && selectStatus && !dataMudou) {
+        // O formulário exibe a promessa persistida (ativa OU histórica). A igualdade
+        // normalizada significa preservar esse fato, não criar nova promessa. Só
+        // chamar o fluxo de renegociação quando a data efetivamente mudou.
+        const dataMudou = vigente !== ''
+            ? exigeTrilha({ editando, vigenteIso: vigente, novaIso: campoData.value })
+            : normalizarData(campoData.value) !== null;
+        if (revisaoAtiva && editando && selectStatus && !dataMudou && !statusEhTerminal(selectStatus.value)) {
             const decisao = String(campoDecisaoRevisao?.value ?? '').trim();
             const pendente = decisao === ''
                 && exigeRevisaoDeStatus({ editando, statusAnterior: statusConfirmado, statusNovo: selectStatus.value });

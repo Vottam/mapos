@@ -6,7 +6,7 @@
 // por aria-describedby, aria-invalid no campo e borda border-danger. Se o
 // servidor já renderizou o erro, o mesmo elemento é reaproveitado.
 
-import { criarIcone } from './icone.js?v=mapos-534-hom232425-20261228-r2';
+import { criarIcone } from './icone.js?v=mapos-534-commitment-validation-20261228-r1';
 
 export const MENSAGENS = {
     vazio: 'Preencha este campo.',
