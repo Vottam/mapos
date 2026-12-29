@@ -1272,25 +1272,6 @@ class OsController extends REST_Controller
         return $accepted;
     }
 
-    private function notificarStatusOSUmaVez(int $osId, string $status, array $remetentes, string $eventId, $emitente): void
-    {
-        $issuer = $emitente;
-        if (! isset($issuer->email)) return;
-        $result = $this->os_model->getById($osId);
-        $technician = $this->usuarios_model->getById($result->usuarios_id);
-        $body = $this->load->view('os/emails/os', ['result'=>$result,'produtos'=>$this->os_model->getProdutos($osId),'servicos'=>$this->os_model->getServicos($osId),'emitente'=>$issuer], true);
-        $this->load->library('email_delivery_service');
-        $identity = $this->email_delivery_service->latestStatusTransitionIdentity($osId, $status);
-        $transitionId = (int) substr($identity, strlen('transition:'));
-        $config = ['email_automatico'=>$this->getConfig('email_automatico'),'os_notification'=>$this->getConfig('os_notification'),'os_email_statuses'=>$this->getConfig('os_email_statuses')];
-        foreach ($remetentes as $recipient) {
-            $role = strcasecmp((string) $recipient, (string) ($result->email ?? '')) === 0 ? 'cliente'
-                : (strcasecmp((string) $recipient, (string) ($technician->email ?? '')) === 0 ? 'tecnico' : 'emitente');
-            $this->email_delivery_service->automaticStatus($config, $osId, null, $status, $transitionId, $role, (string) $recipient, $body,
-                ['From'=>$issuer->email,'Subject'=>'Ordem de Serviço - Editada','Return-Path'=>'']);
-        }
-    }
-
     private function devolucaoEstoque($id)
     {
         if ($produtos = $this->os_model->getProdutos($id)) {

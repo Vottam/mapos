@@ -35,6 +35,7 @@ class MY_Email extends CI_Email
     private $smtpPhase = 'before_data';
     private $smtpReplyCode = null;
     protected string $lastDeliveryOutcome = 'unknown';
+    protected string $lastImmediateFailure = '';
 
     /**
      * Constructor
@@ -115,6 +116,7 @@ class MY_Email extends CI_Email
             $this->finishImmediateNotice($key, $state);
             return ['sent' => $accepted, 'state' => $state];
         } catch (Throwable $e) {
+            $this->lastImmediateFailure = get_class($e) . ': ' . $e->getMessage();
             $this->finishImmediateNotice($key, 'indeterminate');
             log_message('error', 'E-mail MapOS terminal indeterminate; detail_hash=' . hash('sha256', $e->getMessage()));
             return ['sent' => false, 'state' => 'indeterminate'];
@@ -219,6 +221,7 @@ class MY_Email extends CI_Email
     {
         $reply = parent::_get_smtp_data();
         if ($this->smtpPhase === 'await_acceptance') {
+            $this->smtpPhase = 'classified';
             if (preg_match('/^([245]\\d\\d)/', trim($reply), $match)) {
                 $this->smtpReplyCode = $match[1];
                 $this->lastDeliveryOutcome = (int) $match[1][0] === 2 ? 'accepted' : ((int) $match[1][0] === 4 ? 'temporary_pre_acceptance' : 'permanent_pre_acceptance');

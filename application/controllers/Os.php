@@ -1446,6 +1446,9 @@ class Os extends MY_Controller
             $this->data['gateways'] = osOpcoesDeCobranca($this->config->item('payment_gateways'));
         }
 
+        $this->load->library('email_delivery_service');
+        $this->data['email_manual_nonce'] = $this->email_delivery_service->issueManualNonce('os:' . (int) $this->data['result']->idOs);
+
         $this->data['view'] = 'os/visualizar';
 
         return $this->layout();
@@ -1874,10 +1877,20 @@ class Os extends MY_Controller
             redirect(site_url('os'));
         }
 
-        $idOs = $this->uri->segment(3);
+        $idOs = (int) $this->uri->segment(3);
 
         $emitente = $this->data['emitente'];
         $tecnico = $this->usuarios_model->getById($this->data['result']->usuarios_id);
+
+        // Manual sends are bound to the rendered action nonce. A double click
+        // reuses the same nonce (ledger deduplicates); a deliberate retry
+        // requires reopening the OS, which issues a fresh nonce.
+        $this->load->library('email_delivery_service');
+        $manualNonce = (string) $this->input->post('email_manual_nonce');
+        if (! $this->email_delivery_service->manualNonceValid($manualNonce, 'os:' . $idOs)) {
+            $this->session->set_flashdata('error', 'Ação de e-mail expirada ou inválida. Reabra a OS e tente novamente.');
+            redirect(site_url('os/visualizar/' . $idOs));
+        }
 
         // Verificar configuração de notificação
         $ValidarEmail = false;
@@ -1913,7 +1926,7 @@ class Os extends MY_Controller
                 }
             }
 
-            $enviouEmail = $this->enviarOsPorEmail($idOs, $remetentes, 'Ordem de Serviço');
+            $enviouEmail = $this->enviarOsPorEmail($idOs, $remetentes, 'Ordem de Serviço', $manualNonce);
 
             if ($enviouEmail) {
                 $this->session->set_flashdata('success', 'O e-mail foi aceito pelo transporte.');
@@ -3570,7 +3583,7 @@ class Os extends MY_Controller
         }
     }
 
-    private function enviarOsPorEmail($idOs, $remetentes, $assunto)
+    private function enviarOsPorEmail($idOs, $remetentes, $assunto, ?string $manualNonce = null)
     {
         $data['result'] = $this->os_model->getById($idOs);
         if (! isset($data['result']->email)) return false;
@@ -3581,7 +3594,9 @@ class Os extends MY_Controller
         if (! isset($issuer->email)) return false;
         $body = $this->load->view('os/emails/os', $data, true);
         $this->load->library('email_delivery_service');
-        $manualNonce = bin2hex(random_bytes(24));
+        $manualNonce = $manualNonce !== null && $manualNonce !== ''
+            ? $manualNonce
+            : $this->email_delivery_service->createActionNonce();
         $allAccepted = true;
         foreach (array_values(array_unique($remetentes)) as $recipient) {
             if (! filter_var((string) $recipient, FILTER_VALIDATE_EMAIL)) continue;

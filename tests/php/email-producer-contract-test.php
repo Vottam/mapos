@@ -104,4 +104,12 @@ if (($wrong['state'] ?? '') !== 'accepted' || ($invalidIdentity['state'] ?? '') 
     fwrite(STDERR,"FAIL status transition identity\n"); exit(1);
 }
 
-echo "PASS assertions=6 recovery_retry_terminal=1 transition_identity_enforced=1 SMTP_fixture_calls=2\n";
+$manualHeaders = ['From'=>'noreply@example.invalid','Subject'=>'Manual'];
+$m1 = $service->manual('a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718', 'os:5', 'synthetic@example.invalid', 'body', $manualHeaders);
+$m2 = $service->manual('a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718', 'os:5', 'synthetic@example.invalid', 'body', $manualHeaders);
+$m3 = $service->manual('b1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718', 'os:5', 'synthetic@example.invalid', 'body', $manualHeaders);
+if (($m1['state'] ?? '') !== 'accepted' || ($m2['state'] ?? '') !== 'duplicate_or_invalid' || ($m3['state'] ?? '') !== 'accepted' || CI_Email::$acceptedAttempts !== 4) {
+    fwrite(STDERR,"FAIL manual double-submit and intentional retry\n"); exit(1);
+}
+
+echo "PASS assertions=9 recovery_retry_terminal=1 transition_identity_enforced=1 manual_double_submit_deduplicated=1 intentional_retry_allowed=1 SMTP_fixture_calls=4\n";

@@ -26,6 +26,36 @@ final class Email_delivery_service
         return bin2hex(random_bytes(24));
     }
 
+    /**
+     * Issue a per-render manual action nonce bound to a resource. A double
+     * submit reuses the same nonce (deduplicated by the ledger); an explicit
+     * retry requires re-rendering the screen, which yields a fresh nonce.
+     */
+    public function issueManualNonce(string $resource): string
+    {
+        $nonce = bin2hex(random_bytes(24));
+        $map = $this->CI->session->userdata('email_manual_nonces');
+        if (! is_array($map)) $map = [];
+        $now = time();
+        $map = array_filter($map, static function ($entry) use ($now) {
+            return is_array($entry) && (int) ($entry['expires'] ?? 0) > $now;
+        });
+        if (count($map) > 12) $map = array_slice($map, -12, 12, true);
+        $map[$nonce] = ['resource' => $resource, 'expires' => $now + 300];
+        $this->CI->session->set_userdata('email_manual_nonces', $map);
+        return $nonce;
+    }
+
+    public function manualNonceValid(string $nonce, string $resource): bool
+    {
+        if (strlen($nonce) !== 48 || ! ctype_xdigit($nonce)) return false;
+        $map = $this->CI->session->userdata('email_manual_nonces');
+        if (! is_array($map) || ! isset($map[$nonce]) || ! is_array($map[$nonce])) return false;
+        $entry = $map[$nonce];
+        if ((int) ($entry['expires'] ?? 0) <= time()) return false;
+        return hash_equals((string) ($entry['resource'] ?? ''), $resource);
+    }
+
     public function configuration(): array
     {
         $rows = $this->CI->db->get('configuracoes')->result();

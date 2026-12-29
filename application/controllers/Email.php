@@ -18,7 +18,10 @@ class Email extends CI_Controller
             show_404();
         }
 
+        // Historical worker route. The queue is audit-only and this route is
+        // permanently inert: it never claims, retries or dispatches records.
         $this->email->send_queue();
+        log_message('error', 'MapOS legacy email worker route invoked; no queue command executed.');
     }
 
     public function retry()
@@ -28,5 +31,6 @@ class Email extends CI_Controller
         }
 
         $this->email->retry_queue();
+        log_message('error', 'MapOS legacy email retry route invoked; no queue command executed.');
     }
 }
