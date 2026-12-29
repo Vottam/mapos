@@ -135,8 +135,9 @@ class MY_Email extends CI_Email
 
     private function finishImmediateNotice(string $key, string $state): void
     {
-        $this->CI->db->where('idempotency_key', $key)->where('state', 'claimed')->update(
-            'email_status_notice_ledger', ['state' => $state, 'finished_at' => date('Y-m-d H:i:s')]
+        $this->CI->db->query(
+            'UPDATE email_status_notice_ledger SET state=?,finished_at=? WHERE idempotency_key=? AND state=\'claimed\'',
+            [$state, date('Y-m-d H:i:s'), $key]
         );
     }
 
@@ -378,50 +379,6 @@ class MY_Email extends CI_Email
         return;
     }
 
-    private function process_queue_row(object $row, object $generation, int $fence): void
-    {
-        $now = date('Y-m-d H:i:s');
-        $this->CI->db->trans_begin();
-        $this->CI->db->query(
-            "UPDATE email_queue SET status='sending',delivery_state='in_flight',attempts=COALESCE(attempts,0)+1,date=? WHERE id=? AND status='pending' AND delivery_state='queued' AND source!='automatic' AND generation_id=? AND id>? AND id>? AND created_at>=?",
-            [$now,(int) $row->id,(int) $generation->id,$fence,(int) $generation->activation_epoch,$generation->activated_at]
-        );
-        if ($this->CI->db->affected_rows() !== 1) { $this->CI->db->trans_rollback(); return; }
-        $attemptNo = (int) ($row->attempts ?? 0) + 1;
-        $this->CI->db->insert('email_queue_attempts', [
-            'queue_id'=>(int)$row->id,'attempt_no'=>$attemptNo,'started_at'=>$now,'outcome'=>'in_flight',
-            'smtp_accepted'=>null,'response_class'=>'unknown','detail_hash'=>null,
-        ]);
-        if ($this->CI->db->trans_status() === false) { $this->CI->db->trans_rollback(); return; }
-        $this->CI->db->trans_commit();
-        $row->attempts=$attemptNo;
-        $this->dispatchTransactionalRow($row);
-    }
-
-    private function dispatchTransactionalRow(object $row): void
-    {
-        $this->_headers = json_decode((string) $row->headers, true) ?: [];
-        if (! empty($row->message_id)) $this->_headers['Message-ID'] = $row->message_id;
-        $this->to(explode(', ', (string) $row->to));
-        $this->cc(! empty($row->cc) ? explode(', ', $row->cc) : []);
-        $this->bcc(! empty($row->bcc) ? explode(', ', $row->bcc) : []);
-        $this->message((string) $row->message);
-        $accepted = $this->send(true);
-        $state = $accepted ? 'accepted' : 'indeterminate';
-        $status = $accepted ? 'sent' : 'sending';
-        $now = date('Y-m-d H:i:s');
-        $this->CI->db->trans_begin();
-        $this->CI->db->where('id', (int) $row->id)->where('status', 'sending')->update($this->table_email_queue, [
-            'status' => $status, 'delivery_state' => $state, 'date' => $now,
-        ]);
-        $attempt = $this->CI->db->where('queue_id', (int) $row->id)->where('attempt_no', (int) $row->attempts)->limit(1)->get('email_queue_attempts')->row();
-        if ($attempt) $this->CI->db->where('id', (int) $attempt->id)->update('email_queue_attempts', [
-            'finished_at' => $now, 'outcome' => $state, 'smtp_accepted' => $accepted ? 1 : null,
-            'response_class' => $state, 'detail_hash' => hash('sha256', (string) $this->print_debugger()),
-        ]);
-        if ($this->CI->db->trans_status() === false) $this->CI->db->trans_rollback(); else $this->CI->db->trans_commit();
-    }
-
     /**
      * Retry failed emails
      *
@@ -431,55 +388,14 @@ class MY_Email extends CI_Email
      */
     public function activateNewGeneration(string $actor): ?int
     {
-        if ($this->external_delivery_forbidden() || trim($actor) === '' || ! $this->CI->db->table_exists('email_queue_generations')) return null;
-        $meta = $this->CI->db->select('AUTO_INCREMENT')->from('information_schema.TABLES')
-            ->where('TABLE_SCHEMA', $this->CI->db->database)->where('TABLE_NAME', $this->table_email_queue)->get()->row();
-        $nextId = (int) ($meta->AUTO_INCREMENT ?? 0);
-        if ($nextId < 1) return null;
-        $activatedAt = date('Y-m-d H:i:s');
-        $this->CI->db->trans_begin();
-        $this->CI->db->where('enabled', 1)->update('email_queue_generations', ['enabled' => 0]);
-        $this->CI->db->insert('email_queue_generations', [
-            'activated_at' => $activatedAt,
-            'activation_epoch' => $nextId - 1,
-            'enabled' => 1,
-            'created_by' => substr($actor, 0, 64),
-        ]);
-        if ($this->CI->db->trans_status() === false) { $this->CI->db->trans_rollback(); return null; }
-        $id = (int) $this->CI->db->insert_id();
-        $this->CI->db->trans_commit();
-        return $id > 0 ? $id : null;
+        log_message('error', 'MapOS legacy email queue generation activation is disabled.');
+        return null;
     }
 
     public function enqueueTransactional(array $message): bool
     {
-        if ($this->external_delivery_forbidden() || ! $this->queueSchemaAvailable()) return false;
-        $generation = $this->activeGeneration();
-        if (! $generation) return false;
-        $to = (string) ($message['to'] ?? '');
-        $key = (string) ($message['idempotency_key'] ?? '');
-        $messageId = (string) ($message['message_id'] ?? '');
-        if ($key === '' || $messageId === '' || ! filter_var($to, FILTER_VALIDATE_EMAIL)) return false;
-        $now = date('Y-m-d H:i:s');
-        $headers = (array) ($message['headers'] ?? []);
-        $headers['Message-ID'] = $messageId;
-        $this->CI->db->query(
-            'INSERT IGNORE INTO email_queue (`to`,cc,bcc,message,headers,status,date,created_at,message_id,attempts,os_id,event,idempotency_key,source,delivery_state,generation_id,retry_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)',
-            [$to,'','',(string) ($message['body'] ?? ''),json_encode($headers, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),'pending',$now,$now,$messageId,0,$message['os_id'] ?? null,$message['event'] ?? null,$key,$message['source'] ?? 'transactional','queued',(int) $generation->id]
-        );
-        return $this->CI->db->affected_rows() === 1;
-    }
-
-    private function activeGeneration(): ?object
-    {
-        if (! $this->CI->db->table_exists('email_queue_generations')) return null;
-        return $this->CI->db->where('enabled', 1)->order_by('id', 'desc')->limit(1)->get('email_queue_generations')->row() ?: null;
-    }
-
-    private function queueSchemaAvailable(): bool
-    {
-        return $this->CI->db->field_exists('created_at', $this->table_email_queue)
-            && $this->CI->db->field_exists('generation_id', $this->table_email_queue);
+        log_message('error', 'MapOS email_queue insertion rejected; immediate delivery only.');
+        return false;
     }
 
     public function retry_queue(): void

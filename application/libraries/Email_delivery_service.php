@@ -61,7 +61,7 @@ final class Email_delivery_service
             || ! Email_queue_policy::automaticRecipientAllowed($config, $recipientRole)) {
             return ['sent' => false, 'state' => 'commercially_disabled'];
         }
-        if ($osId < 1 || $transitionId < 1 || ! filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
+        if ($oldStatus === null || $osId < 1 || $transitionId < 1 || ! filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
             return ['sent' => false, 'state' => 'invalid_event'];
         }
         $key = Email_queue_policy::eventKey($osId, $status, $recipient, 'transition:' . $transitionId);
@@ -78,11 +78,20 @@ final class Email_delivery_service
         if ($osId < 1 || trim($eventId) === '' || ! filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
             return ['sent' => false, 'state' => 'invalid_event'];
         }
-        if (in_array($event, ['faturamento', 'entrega'], true)) {
-            $column = $event === 'faturamento' ? 'faturado' : 'entregue';
-            if (! $this->CI->db->field_exists($column, 'os')) return ['sent' => false, 'state' => 'event_schema_unavailable'];
+        if ($event === 'faturamento' && preg_match('/^payment:(\d+):/', $eventId, $match)) {
             $os = $this->CI->db->get_where('os', ['idOs' => $osId])->row();
-            if (! $os || (int) ($os->{$column} ?? 0) !== 1) return ['sent' => false, 'state' => 'event_not_confirmed'];
+            $paymentId = (int) $match[1];
+            $payment = $this->CI->db->get_where('lancamentos', ['idLancamentos' => $paymentId])->row();
+            if (! $os || (int) ($os->lancamento ?? 0) !== $paymentId
+                || ! $payment || (string) ($payment->tipo ?? '') !== 'receita' || (int) ($payment->baixado ?? 0) !== 1) {
+                return ['sent' => false, 'state' => 'event_not_confirmed'];
+            }
+        }
+        if ($event === 'entrega' && preg_match('/^delivery:(\d+):/', $eventId, $match)) {
+            $delivery = $this->CI->db->get_where('os_entrega_historico', ['id' => (int) $match[1], 'os_id' => $osId])->row();
+            if (! $delivery || ! in_array((string) $delivery->evento, ['entrega', 'correcao'], true)) {
+                return ['sent' => false, 'state' => 'event_not_confirmed'];
+            }
         }
         $key = Email_queue_policy::eventKey($osId, $event, $recipient, $eventId);
         return $this->attempt($key, 'automatic', $osId, $event, $recipient, $body, $headers);
@@ -105,6 +114,7 @@ final class Email_delivery_service
     public function passwordRecovery(string $freshToken, string $recipient, string $body, array $headers): array
     {
         if ($this->externalDeliveryForbidden()) return ['sent' => false, 'state' => 'transport_forbidden'];
+        if ((string) ($this->configuration()['email_automatico'] ?? '0') !== '1') return ['sent' => false, 'state' => 'commercially_disabled'];
         if ($freshToken === '' || ! filter_var($recipient, FILTER_VALIDATE_EMAIL)) {
             return ['sent' => false, 'state' => 'invalid_action'];
         }

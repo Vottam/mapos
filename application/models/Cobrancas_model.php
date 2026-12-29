@@ -194,15 +194,20 @@ class Cobrancas_model extends CI_Model
     public function enviarEmail($idCobranca)
     {
         $cobranca = $this->getById($idCobranca);
-        if (empty($cobranca)) {
-            return $this->session->set_flashdata('error', 'Cobrança não existe!');
-        }
-
-        $gatewayDePagamento = $cobranca->payment_gateway;
-        $this->carregarGateway($gatewayDePagamento);
-
-        $result = $this->PaymentGateway->enviarPorEmail($cobranca->idCobranca);
-
+        if (! $cobranca) return false;
+        $this->load->model('mapos_model');
+        $issuer = $this->mapos_model->getEmitente();
+        if (! $issuer || empty($issuer->email)) return false;
+        $config = [];
+        foreach ($this->db->get('configuracoes')->result() as $row) $config[(string) $row->config] = $row->valor;
+        if ((string) ($config['email_automatico'] ?? '0') !== '1') return false;
+        if (! filter_var((string) $cobranca->email, FILTER_VALIDATE_EMAIL)) return false;
+        $this->load->library('email_delivery_service');
+        $result = $this->email_delivery_service->manual(
+            bin2hex(random_bytes(24)), 'cobranca:' . (int) $cobranca->idCobranca, (string) $cobranca->email,
+            $this->load->view('cobrancas/emails/cobranca', ['cobranca'=>$cobranca,'emitente'=>$issuer,'paymentGatewaysConfig'=>$this->config->item('payment_gateways')], true),
+            ['From'=>$issuer->email,'Subject'=>'Cobrança #' . (int) $cobranca->idCobranca,'Return-Path'=>'']
+        );
         return $result;
     }
 

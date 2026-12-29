@@ -21,7 +21,9 @@ final class FakeDb {
         if (str_starts_with($sql, 'INSERT IGNORE INTO email_status_notice_ledger')) {
             $key = (string) ($binds[0] ?? '');
             $this->affected = isset($this->claimed[$key]) ? 0 : 1;
-            $this->claimed[$key] = true;
+            if ($this->affected === 1) $this->claimed[$key] = true;
+        } elseif (str_starts_with($sql, 'UPDATE email_status_notice_ledger')) {
+            $this->affected = 1;
         }
         return new FakeQuery();
     }
@@ -86,7 +88,7 @@ $args = [$config, 9, 'Orçamento', 'Aberto', 17, 'cliente', 'synthetic@example.i
 $automatic = $service->automaticStatus(...$args);
 $automaticDuplicate = $service->automaticStatus(...$args);
 if (($automatic['state'] ?? '') !== 'accepted' || ($automaticDuplicate['state'] ?? '') !== 'duplicate_or_invalid'
-    || CI_Email::$parentSendCalls !== 1 || count($db->queries) !== 2) {
+    || CI_Email::$parentSendCalls !== 1 || count($db->queries) !== 3) {
     fwrite(STDERR, "FAIL central automatic terminal ledger\n"); exit(1);
 }
 $blocked = $service->automaticStatus(['email_automatico' => '0', 'os_notification' => 'cliente', 'os_email_statuses' => '["Aberto"]'], 9, 'X', 'Aberto', 18, 'cliente', 'synthetic@example.invalid', 'body', ['From' => 'noreply@example.invalid']);
