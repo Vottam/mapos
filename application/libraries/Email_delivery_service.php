@@ -152,6 +152,32 @@ final class Email_delivery_service
         return $this->attempt($key, 'automatic', 0, 'password-recovery', $recipient, $body, $headers);
     }
 
+    /**
+     * Bind a caller-supplied idempotency key to an authenticated actor/resource
+     * in this HTTP session. A retry with the same key reuses it; a different
+     * identity cannot replay it. The transport ledger remains the cross-process
+     * duplicate barrier, so a process crash after claim stays terminal.
+     */
+    public function bindManualNonceToIdentity(string $nonce, string $identity): bool
+    {
+        if (strlen($nonce) < 32 || strlen($nonce) > 128 || ! ctype_xdigit($nonce) || $identity === '') return false;
+        $map = $this->CI->session->userdata('email_manual_nonces');
+        if (! is_array($map)) $map = [];
+        $now = time();
+        $map = array_filter($map, static function ($entry) use ($now) {
+            return is_array($entry) && (int) ($entry['expires'] ?? 0) > $now;
+        });
+        if (isset($map[$nonce])) {
+            $entry = $map[$nonce];
+            if (! hash_equals((string) ($entry['resource'] ?? ''), $identity)) return false;
+        } else {
+            if (count($map) >= 12) $map = array_slice($map, -11, 11, true);
+            $map[$nonce] = ['resource'=>$identity, 'expires'=>$now + 300];
+        }
+        $this->CI->session->set_userdata('email_manual_nonces', $map);
+        return true;
+    }
+
     public function manual(string $nonce, string $resource, string $recipient, string $body, array $headers): array
     {
         if ($this->externalDeliveryForbidden()) return ['sent' => false, 'state' => 'transport_forbidden'];

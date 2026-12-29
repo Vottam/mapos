@@ -1251,25 +1251,77 @@ class OsController extends REST_Controller
         }
     }
 
-    private function enviarOsPorEmail($idOs, $remetentes, $assunto)
+    /**
+     * Ação manual da API: um nonce de idempotência explícito por requisição,
+     * aceito só para a mesma sessão do token e OS. O ledger deduplica retries
+     * HTTP; não se oferece chave nova implicitamente em repetição.
+     */
+    public function enviar_email_post($idOs)
     {
-        $data['result'] = $this->os_model->getById($idOs);
-        if (! isset($data['result']->email)) return false;
-        $data['produtos'] = $this->os_model->getProdutos($idOs);
-        $data['servicos'] = $this->os_model->getServicos($idOs);
-        $data['emitente'] = $this->mapos_model->getEmitente();
-        $issuer = $data['emitente'];
-        if (! isset($issuer->email)) return false;
-        $body = $this->load->view('os/emails/os', $data, true);
-        $this->load->library('email_delivery_service');
-        $manualNonce = bin2hex(random_bytes(24));
-        $accepted = true;
-        foreach (array_values(array_unique($remetentes)) as $recipient) {
-            if (! filter_var((string) $recipient, FILTER_VALIDATE_EMAIL)) continue;
-            $result = $this->email_delivery_service->manual($manualNonce, 'os:' . (int) $idOs, (string) $recipient, $body, ['From'=>$issuer->email,'Subject'=>$assunto,'Return-Path'=>'']);
-            if (($result['state'] ?? '') !== 'accepted') $accepted = false;
+        $usuarioApi = $this->logged_user();
+        if (! $this->permission->checkPermission($usuarioApi->level, 'eOs')) {
+            $this->response(['status'=>false,'message'=>'Você não está autorizado a enviar e-mail desta OS.'], REST_Controller::HTTP_UNAUTHORIZED);
+            return;
         }
-        return $accepted;
+        $idOs = (int) $idOs;
+        $os = $this->os_model->getById($idOs);
+        if (! $os) {
+            $this->response(['status'=>false,'message'=>'Essa OS não existe.'], REST_Controller::HTTP_NOT_FOUND);
+            return;
+        }
+        $nonce = trim((string) $this->post('idempotency_key', true));
+        if (strlen($nonce) < 32 || strlen($nonce) > 128 || ! ctype_xdigit($nonce)) {
+            $this->response(['status'=>false,'message'=>'idempotency_key hexadecimal (32–128 caracteres) é obrigatório.'], REST_Controller::HTTP_UNPROCESSABLE_ENTITY);
+            return;
+        }
+        require_once APPPATH . 'libraries/Email_queue_policy.php';
+        $config = [];
+        foreach ($this->db->get('configuracoes')->result() as $row) $config[(string) $row->config] = $row->valor;
+        $notificationMode = (string) ($config['os_notification'] ?? 'nenhum');
+        $tecnico = null;
+        $this->load->model('usuarios_model');
+        if (! empty($os->usuarios_id)) $tecnico = $this->usuarios_model->getById((int) $os->usuarios_id);
+        $this->load->model('mapos_model');
+        $emitente = $this->mapos_model->getEmitente();
+        $remetentes = Email_queue_policy::recipients($config, $os->email ?? null, $tecnico->email ?? null, $emitente->email ?? null);
+        $destinatarios = match ($notificationMode) {
+            'cliente' => ['cliente'], 'tecnico' => ['tecnico'], 'emitente' => ['emitente'],
+            'todos' => ['cliente','tecnico','emitente'], default => [],
+        };
+        $roleEmail = [
+            'cliente' => (string) ($os->email ?? ''),
+            'tecnico' => (string) ($tecnico->email ?? ''),
+            'emitente' => (string) ($emitente->email ?? ''),
+        ];
+        $allowed = [];
+        foreach ($destinatarios as $role) {
+            if (filter_var($roleEmail[$role] ?? '', FILTER_VALIDATE_EMAIL)) $allowed[mb_strtolower($roleEmail[$role])] = $role;
+        }
+        foreach ($remetentes as $recipient) {
+            if (! isset($allowed[mb_strtolower((string) $recipient)])) {
+                $this->response(['status'=>false,'message'=>'Destinatário fora da configuração comercial da OS.'], REST_Controller::HTTP_FORBIDDEN);
+                return;
+            }
+        }
+        if ($remetentes === [] || ! $emitente || empty($emitente->email)) {
+            $this->response(['status'=>false,'message'=>'Nenhum destinatário válido está habilitado na configuração comercial.'], REST_Controller::HTTP_UNPROCESSABLE_ENTITY);
+            return;
+        }
+        $body = $this->load->view('os/emails/os', ['result'=>$os,'produtos'=>$this->os_model->getProdutos($idOs),'servicos'=>$this->os_model->getServicos($idOs),'emitente'=>$emitente], true);
+        $this->load->library('email_delivery_service');
+        require_once APPPATH . 'libraries/Email_delivery_service.php';
+        if (! $this->email_delivery_service->bindManualNonceToIdentity($nonce, 'api:' . $idOs . ':' . (int) $usuarioApi->usuario->idUsuarios)) {
+            $this->response(['status'=>false,'message'=>'idempotency_key já está vinculada a outra ação ou expirou.'], REST_Controller::HTTP_CONFLICT);
+            return;
+        }
+        $results = [];
+        foreach (array_values(array_unique($remetentes)) as $recipient) {
+            $role = $allowed[mb_strtolower((string) $recipient)];
+            $results[] = $this->email_delivery_service->manual($nonce, 'api:os:' . $idOs . ':' . $role, (string) $recipient, $body,
+                ['From'=>$emitente->email,'Subject'=>'Ordem de Serviço #' . $idOs,'Return-Path'=>'']);
+        }
+        $desfecho = Email_delivery_service::aggregateOutcome($results);
+        $this->response(['status'=>$desfecho['level']==='success','message'=>$desfecho['message'],'deliveries'=>$results], REST_Controller::HTTP_OK);
     }
 
     private function devolucaoEstoque($id)

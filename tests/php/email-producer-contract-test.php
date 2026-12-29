@@ -50,6 +50,8 @@ final class FakeDb {
     }
 }
 final class FakeLoader {
+    public object $session;
+    public function __construct() { $this->session = new class { public array $data=[]; public function userdata($k){return $this->data[$k]??null;} public function set_userdata($k,$v){$this->data[$k]=$v;} }; }
     public function library(string $name): void {
         if ($name === 'email') $GLOBALS['CI_INSTANCE']->email ??= new CI_Email();
     }
@@ -79,6 +81,7 @@ require_once APPPATH . 'libraries/Email_delivery_service.php';
 
 $db = new FakeDb();
 $GLOBALS['CI_INSTANCE'] = (object)['db'=>$db,'load'=>new FakeLoader()];
+$GLOBALS['CI_INSTANCE']->session = $GLOBALS['CI_INSTANCE']->load->session;
 $GLOBALS['FORBIDDEN'] = false;
 $GLOBALS['LOG'] = [];
 $mail = new MY_Email();
@@ -111,6 +114,13 @@ if (($supersededResult['state'] ?? '') !== 'superseded') {
     fwrite(STDERR,"FAIL superseded status\n"); exit(1);
 }
 
+$identityBound = $service->bindManualNonceToIdentity('c1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718', 'api:5:2');
+$identitySame = $service->bindManualNonceToIdentity('c1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718', 'api:5:2');
+$identityMismatch = $service->bindManualNonceToIdentity('c1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718', 'api:6:2');
+if (! $identityBound || ! $identitySame || $identityMismatch) {
+    fwrite(STDERR,"FAIL API nonce actor/resource binding\\n"); exit(1);
+}
+
 $manualHeaders = ['From'=>'noreply@example.invalid','Subject'=>'Manual'];
 $m1 = $service->manual('a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718', 'os:5', 'synthetic@example.invalid', 'body', $manualHeaders);
 $m2 = $service->manual('a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718', 'os:5', 'synthetic@example.invalid', 'body', $manualHeaders);
@@ -119,4 +129,4 @@ if (($m1['state'] ?? '') !== 'accepted' || ($m2['state'] ?? '') !== 'duplicate_o
     fwrite(STDERR,"FAIL manual double-submit and intentional retry\n"); exit(1);
 }
 
-echo "PASS assertions=10 recovery_retry_terminal=1 transition_identity_enforced=1 manual_double_submit_deduplicated=1 intentional_retry_allowed=1 SMTP_fixture_calls=4\n";
+echo "PASS assertions=11 recovery_retry_terminal=1 transition_identity_enforced=1 manual_double_submit_deduplicated=1 API_nonce_actor_binding=1 intentional_retry_allowed=1 SMTP_fixture_calls=4\n";
