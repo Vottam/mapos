@@ -352,7 +352,7 @@ $scenario = $argv[1] ?? '';
 $root = dirname(__DIR__, 2);
 $source = $root.'/application/libraries/MY_Email.php';
 $fence = $root.'/application/config/email_queue_fence.json';
-$tmpBase = getenv('TMPDIR') ?: '/tmp';
+$tmpBase = getenv('TMPDIR') ?: sys_get_temp_dir();
 $tmp = $tmpBase.'/mapos-queue-fence-test-'.($scenario ?: 'suite').'-'.bin2hex(random_bytes(4));
 mkdir($tmp.'/application/config', 0700, true);
 mkdir($tmp.'/application/libraries', 0700, true);
@@ -362,7 +362,8 @@ if ($scenario !== 'missing') {
     if ($scenario === 'invalid') {
         file_put_contents($tmp.'/application/config/email_queue_fence.json', '{}');
     } else {
-        copy($fence, $tmp.'/application/config/email_queue_fence.json');
+        $fixture = ['resume_after_id' => 427, 'legacy_pending_count' => $scenario === 'legacy-mismatch' ? 1 : 0];
+        file_put_contents($tmp.'/application/config/email_queue_fence.json', json_encode($fixture));
     }
 }
 
@@ -456,41 +457,12 @@ if ($scenario === 'missing' || $scenario === 'invalid') {
     $db = new FakeDB($baseRows, 466, $generation);
     fresh_ctx($db);
     $email = new MY_Email();
+    $before = $db->rows();
     $email->send_queue();
-    $email->send_queue();
-    $rows = $db->rows();
-    $byId = [];
-    foreach ($rows as $row) $byId[$row['id']] = $row;
-    assert_true(CI_Email::$sendCount === 2, 'second send_queue call must not duplicate sent messages');
-    assert_true($byId[318]['status'] === 'failed' && $byId[319]['status'] === 'failed' && $byId[427]['status'] === 'failed', 'historical failed/quarantined rows must stay failed');
-    assert_true($byId[450]['status'] === 'sent' && $byId[451]['status'] === 'sent', 'eligible pending rows must be sent by the isolated parent stub');
-    assert_true($byId[453]['status'] === 'sending', 'sending row must not be changed by send_queue');
     $email->retry_queue();
-    $rows = $db->rows();
-    foreach ($rows as $row) $byId[$row['id']] = $row;
-    assert_true($byId[453]['status'] === 'sending' && $byId[453]['delivery_state'] === 'in_flight', 'retry must never reopen an in-flight sending row');
-    assert_true($byId[454]['status'] === 'failed' && $byId[454]['delivery_state'] === 'indeterminate', 'retry must never reopen indeterminate outcomes');
-    assert_true($byId[455]['status'] === 'pending' && $byId[455]['delivery_state'] === 'queued', 'only explicit retryable_pre_acceptance failed rows may return to queued');
-    $beforeThird = CI_Email::$sendCount;
-    $email->retry_queue();
-    $email->send_queue();
-    $rows = $db->rows();
-    foreach ($rows as $row) $byId[$row['id']] = $row;
-    assert_true(CI_Email::$sendCount === $beforeThird + 1, 'released retryable row dispatched once');
-    assert_true($byId[455]['status'] === 'sent', 'retryable row sent after claim');
-    // an automatic status-notice row must never be selectable by the worker
-    $db2 = new FakeDB(array_merge($baseRows, [
-        $mk(['id' => 460, 'status' => 'pending', 'date' => '2026-10-29 02:00:00', 'to' => 'qa@example.invalid',
-             'message' => 'automatic status notice', 'source' => 'automatic', 'delivery_state' => 'queued',
-             'generation_id' => 1, 'created_at' => '2026-10-29 02:00:00']),
-    ]), 466, $generation);
-    fresh_ctx($db2);
-    $email2 = new MY_Email();
-    $email2->send_queue();
-    $rows2 = [];
-    foreach ($db2->rows() as $row) $rows2[$row['id']] = $row;
-    assert_true(CI_Email::$sendCount === 2, 'automatic-source rows excluded from worker dispatch');
-    assert_true($rows2[460]['status'] === 'pending', 'automatic row untouched by worker');
+    assert_true(CI_Email::$sendCount === 0, 'legacy worker/retry must be disabled in every environment');
+    assert_true($db->rows() === $before, 'legacy worker/retry must preserve all queue rows');
+    fwrite(STDOUT, "PASS valid-legacy-queue-inert smtp_calls=".CI_Email::$sendCount."\\n");
 } else {
     fail('unknown scenario');
 }

@@ -73,24 +73,10 @@ class Email_model extends CI_Model
     public function add($table, $data)
     {
         if ($table === 'email_queue') {
-            if (! function_exists('mapos_email_external_delivery_forbidden') || mapos_email_external_delivery_forbidden()) {
-                log_message('error', 'STAGING email fence: enfileiramento externo bloqueado antes do INSERT em email_queue.');
-                return false;
-            }
-
-            $headers = json_decode((string) ($data['headers'] ?? ''), true);
-            $headers = is_array($headers) ? $headers : [];
-            $to = trim((string) ($data['to'] ?? ''));
-            if (! filter_var($to, FILTER_VALIDATE_EMAIL)) return false;
-            $source = (string) ($data['source'] ?? 'transactional');
-            if (! in_array($source, ['transactional', 'manual', 'portal'], true)) return false;
-            $key = (string) ($data['idempotency_key'] ?? '');
-            if ($key === '') {
-                $key = hash('sha256', $source . "\0" . strtolower($to) . "\0" . (string) ($data['date'] ?? '') . "\0" . hash('sha256', (string) ($data['message'] ?? '')));
-            }
-            $messageId = (string) ($data['message_id'] ?? '<mapos-' . substr($key, 0, 32) . '@queue.invalid>');
-            $data += ['source'=>$source,'idempotency_key'=>$key,'message_id'=>$messageId,'created_at'=>date('Y-m-d H:i:s'),'os_id'=>$data['os_id']??null,'event'=>$data['event']??null];
-            return $this->enqueueGenerationRow($data,$headers,$to,$source,$key,$messageId);
+            // Historical persistence is audit-only. Never create a new row or
+            // activate a generation; immediate attempts are recorded in ledger.
+            log_message('error', 'MapOS email_queue insertion rejected; use Email_delivery_service.');
+            return false;
         }
 
         $this->db->insert($table, $data);
