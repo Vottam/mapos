@@ -316,6 +316,6 @@ class Cobrancas extends MY_Controller
             redirect(base_url());
         }
 
-        $this->agirSobreCobranca((int) $this->uri->segment(3), 'enviarEmail', 'E-mail adicionado na fila.', 'Não foi possível enviar o e-mail.');
+        $this->agirSobreCobranca((int) $this->uri->segment(3), 'enviarEmail', 'E-mail aceito pelo transporte (não confirma entrega).', 'Não foi possível aceitar o e-mail.');
     }
 }

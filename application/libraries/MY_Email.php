@@ -20,6 +20,7 @@ class MY_Email extends CI_Email
 {
     // DB table
     private $table_email_queue = 'email_queue';
+    private $CI;
 
     // Main controller
     private $main_controller = 'email/process';
@@ -33,7 +34,8 @@ class MY_Email extends CI_Email
     private $status;
     private $smtpPhase = 'before_data';
     private $smtpReplyCode = null;
-    private $lastDeliveryOutcome = 'unknown';
+    protected string $lastDeliveryOutcome = 'unknown';
+    protected string $lastImmediateFailure = '';
 
     /**
      * Constructor
@@ -76,19 +78,18 @@ class MY_Email extends CI_Email
         return $query->result();
     }
 
-    /**
-     * Save
-     *
-     * Add queue email to database.
-     *
-     * @return mixed
-     */
-    public function dispatchStatusNotice(array $message, callable $transport): array
+    public function send_immediate_once(array $message): array
     {
         $key = (string) ($message['idempotency_key'] ?? '');
-        if ($key === '' || empty($message['to']) || ! filter_var((string) $message['to'], FILTER_VALIDATE_EMAIL)
-            || empty($message['message_id']) || empty($message['os_id']) || empty($message['status'])
-            || ! $this->claimStatusNotice($key, $message)) {
+        $origin = (string) ($message['origin'] ?? '');
+        $recipient = trim((string) ($message['to'] ?? ''));
+        if ($this->external_delivery_forbidden()) return ['sent' => false, 'state' => 'transport_forbidden'];
+        if ($this->protocol !== 'smtp') return ['sent' => false, 'state' => 'unsupported_transport'];
+        if ($key === '' || strlen($key) !== 64 || ! ctype_xdigit($key)
+            || ! in_array($origin, ['automatic', 'manual'], true)
+            || ! filter_var($recipient, FILTER_VALIDATE_EMAIL)
+            || trim((string) ($message['message_id'] ?? '')) === ''
+            || ! $this->claimImmediateNotice($key, $message, $origin, $recipient)) {
             return ['sent' => false, 'state' => 'duplicate_or_invalid'];
         }
         $this->smtp_timeout = 5;
@@ -97,48 +98,83 @@ class MY_Email extends CI_Email
         $this->smtpReplyCode = null;
         $this->lastDeliveryOutcome = 'unknown';
         try {
-            $accepted = (bool) $transport($this);
+            $headers = (array) ($message['headers'] ?? []);
+            foreach (['From', 'Subject'] as $requiredHeader) {
+                if (! isset($headers[$requiredHeader]) || trim((string) $headers[$requiredHeader]) === '') {
+                    $this->finishImmediateNotice($key, 'rejected_permanent');
+                    return ['sent' => false, 'state' => 'rejected_permanent'];
+                }
+            }
+            $this->_headers = $headers;
+            $this->_headers['Message-ID'] = (string) $message['message_id'];
+            $this->_recipients = [$recipient];
+            $this->_cc_array = [];
+            $this->_bcc_array = [];
+            $this->_body = (string) ($message['body'] ?? '');
+            $accepted = parent::send(false);
             $state = $accepted ? 'accepted' : ($this->lastDeliveryOutcome === 'permanent_pre_acceptance' ? 'rejected_permanent' : ($this->lastDeliveryOutcome === 'temporary_pre_acceptance' ? 'rejected_temporary' : 'indeterminate'));
-            $this->finishStatusNotice($key, $state);
+            $this->finishImmediateNotice($key, $state);
             return ['sent' => $accepted, 'state' => $state];
         } catch (Throwable $e) {
-            $this->finishStatusNotice($key, 'indeterminate');
-            log_message('error', 'Status e-mail terminal indeterminate: ' . hash('sha256', $e->getMessage()));
+            $this->lastImmediateFailure = get_class($e) . ': ' . $e->getMessage();
+            $this->finishImmediateNotice($key, 'indeterminate');
+            log_message('error', 'E-mail MapOS terminal indeterminate; detail_hash=' . hash('sha256', $e->getMessage()));
             return ['sent' => false, 'state' => 'indeterminate'];
+        } finally {
+            $this->clear(true);
         }
     }
 
-    private function claimStatusNotice(string $key, array $message): bool
+    private function claimImmediateNotice(string $key, array $message, string $origin, string $recipient): bool
     {
         if (! $this->CI->db->table_exists('email_status_notice_ledger')) return false;
         $this->CI->db->query(
             'INSERT IGNORE INTO email_status_notice_ledger (idempotency_key,message_id,os_id,status,recipient_hash,origin,state,created_at) VALUES (?,?,?,?,?,?,?,?)',
-            [$key, (string) $message['message_id'], (int) $message['os_id'], (string) $message['status'], hash('sha256', strtolower((string) $message['to'])), 'automatic', 'claimed', date('Y-m-d H:i:s')]
+            [$key, (string) $message['message_id'], max(0, (int) ($message['os_id'] ?? 0)), substr((string) ($message['status'] ?? 'manual'), 0, 100), hash('sha256', strtolower($recipient)), $origin, 'claimed', date('Y-m-d H:i:s')]
         );
         return $this->CI->db->affected_rows() === 1;
     }
 
-    private function finishStatusNotice(string $key, string $state): void
+    private function finishImmediateNotice(string $key, string $state): void
     {
-        $this->CI->db->where('idempotency_key', $key)->where('state', 'claimed')->update(
-            'email_status_notice_ledger', ['state' => $state, 'finished_at' => date('Y-m-d H:i:s')]
+        $this->CI->db->query(
+            'UPDATE email_status_notice_ledger SET state=?,finished_at=? WHERE idempotency_key=? AND state=\'claimed\'',
+            [$state, date('Y-m-d H:i:s'), $key]
         );
+    }
+
+    public function latestStatusTransitionIdentity(int $osId, string $newStatus): string
+    {
+        if ($osId < 1 || ! $this->CI->db->table_exists('os_historico')) return '';
+        $row = $this->CI->db->select('idHistorico')->from('os_historico')
+            ->where('os_id', $osId)->where('status_novo', $newStatus)
+            ->order_by('idHistorico', 'desc')->limit(1)->get()->row();
+        return $row ? 'transition:' . (int) $row->idHistorico : '';
     }
 
     public function send_status_notice_once(array $message): array
     {
         if ($this->external_delivery_forbidden()) return ['sent' => false, 'state' => 'transport_forbidden'];
-        $os = $this->CI->db->get_where('os', ['idOs' => (int) ($message['os_id'] ?? 0)])->row();
-        if (! $os || trim((string) $os->status) !== trim((string) ($message['status'] ?? ''))) {
+        $key = (string) ($message['idempotency_key'] ?? '');
+        $osId = (int) ($message['os_id'] ?? 0);
+        $recipient = trim((string) ($message['to'] ?? ''));
+        $messageId = trim((string) ($message['message_id'] ?? ''));
+        if ($key === '' || strlen($key) !== 64 || ! ctype_xdigit($key)
+            || $osId < 1 || $messageId === '' || ! filter_var($recipient, FILTER_VALIDATE_EMAIL)
+            || empty($message['status'])) {
+            return ['sent' => false, 'state' => 'invalid_event'];
+        }
+        $os = $this->CI->db->get_where('os', ['idOs' => $osId])->row();
+        if (! $os || trim((string) $os->status) !== trim((string) $message['status'])) {
             return ['sent' => false, 'state' => 'superseded'];
         }
-        $this->_headers = (array) ($message['headers'] ?? []);
-        $this->_headers['Message-ID'] = (string) $message['message_id'];
-        $this->to((string) $message['to']);
-        $this->message((string) $message['body']);
-        return $this->dispatchStatusNotice($message, function ($mail) {
-            return $mail->send(true);
-        });
+        $transition = $this->latestStatusTransitionIdentity($osId, (string) $message['status']);
+        if ($transition === '' || ! class_exists('Email_queue_policy')
+            || ! hash_equals(Email_queue_policy::eventKey($osId, (string) $message['status'], $recipient, $transition), $key)) {
+            return ['sent' => false, 'state' => 'invalid_event_identity'];
+        }
+        $message['origin'] = 'automatic';
+        return $this->send_immediate_once($message);
     }
 
     protected function _send_with_smtp()
@@ -152,8 +188,6 @@ class MY_Email extends CI_Email
             return true;
         }
         if ($this->smtpPhase === 'await_acceptance' && $this->lastDeliveryOutcome === 'unknown') {
-            // Body terminator was written but the server's final reply never
-            // arrived (timeout/EOF after DATA). Result is truly indeterminate.
             $this->lastDeliveryOutcome = 'indeterminate';
         }
         if ($this->smtpReplyCode !== null && (int) $this->smtpReplyCode[0] === 4) {
@@ -161,7 +195,6 @@ class MY_Email extends CI_Email
         } elseif ($this->smtpReplyCode !== null && (int) $this->smtpReplyCode[0] === 5) {
             $this->lastDeliveryOutcome = 'permanent_pre_acceptance';
         } elseif (in_array($this->smtpPhase, ['before_data', 'body'], true) && $this->smtpReplyCode === null) {
-            // SMTP rejected or could not finish before the DATA terminator was sent.
             $this->lastDeliveryOutcome = 'temporary_pre_acceptance';
         } else {
             $this->lastDeliveryOutcome = 'indeterminate';
@@ -173,14 +206,10 @@ class MY_Email extends CI_Email
     {
         $start = count($this->_debug_msg);
         $result = parent::_send_command($cmd, $data);
-        if ($cmd === 'data' && $result) {
-            // The server returned 354; everything from here to the final reply
-            // after the '.' terminator is post-DATA (delivery-ambiguous zone).
-            $this->smtpPhase = 'body';
-        }
+        if ($cmd === 'data' && $result) $this->smtpPhase = 'body';
         if (! $result && $this->smtpPhase !== 'await_acceptance') {
             $replyText = strip_tags(implode("\n", array_slice($this->_debug_msg, $start)));
-            if (preg_match('/(?:^|\s)([245]\d\d)(?:\s|$)/m', $replyText, $match)) {
+            if (preg_match('/(?:^|\\s)([245]\\d\\d)(?:\\s|$)/m', $replyText, $match)) {
                 $this->smtpReplyCode = $match[1];
                 $this->lastDeliveryOutcome = (int) $match[1][0] === 4 ? 'temporary_pre_acceptance' : 'permanent_pre_acceptance';
             }
@@ -192,7 +221,8 @@ class MY_Email extends CI_Email
     {
         $reply = parent::_get_smtp_data();
         if ($this->smtpPhase === 'await_acceptance') {
-            if (preg_match('/^([245]\d\d)/', trim($reply), $match)) {
+            $this->smtpPhase = 'classified';
+            if (preg_match('/^([245]\\d\\d)/', trim($reply), $match)) {
                 $this->smtpReplyCode = $match[1];
                 $this->lastDeliveryOutcome = (int) $match[1][0] === 2 ? 'accepted' : ((int) $match[1][0] === 4 ? 'temporary_pre_acceptance' : 'permanent_pre_acceptance');
             } else {
@@ -207,46 +237,21 @@ class MY_Email extends CI_Email
         $phase = $this->smtpPhase;
         $result = parent::_send_data($data);
         if ($phase === 'body' && trim($data) === '.' && $result) {
-            // Terminator written successfully; the final reply is what decides.
             $this->smtpPhase = 'await_acceptance';
-            return $result;
-        }
-        if (! $result && $phase !== 'await_acceptance') {
+        } elseif (! $result && $phase !== 'await_acceptance') {
             $this->smtpReplyCode = '421';
             $this->lastDeliveryOutcome = 'temporary_pre_acceptance';
         }
         return $result;
     }
 
-    public function send($skip_job = false)
+    public function send($skip_job = false): bool
     {
-        if ($this->external_delivery_forbidden()) {
-            log_message('error', 'STAGING email fence: envio externo bloqueado antes do transporte.');
-
-            return false;
-        }
-
-        if ($skip_job === true) {
-            return parent::send();
-        }
-
-        $date = date('Y-m-d H:i:s');
-
-        $to = is_array($this->_recipients) ? implode(', ', $this->_recipients) : $this->_recipients;
-        $cc = implode(', ', $this->_cc_array);
-        $bcc = implode(', ', $this->_bcc_array);
-
-        $dbdata = [
-            'to' => $to,
-            'cc' => $cc,
-            'bcc' => $bcc,
-            'message' => $this->_body,
-            'headers' => json_encode($this->_headers),
-            'status' => 'pending',
-            'date' => $date,
-        ];
-
-        return $this->CI->db->insert($this->table_email_queue, $dbdata);
+        // Transport is private to send_immediate_once(), which validates policy,
+        // acquires the terminal ledger claim and records the final outcome.
+        // Neither the legacy queue branch nor send(true) may bypass that path.
+        log_message('error', 'MapOS email direct send blocked; use Email_delivery_service.');
+        return false;
     }
 
     /**
@@ -258,16 +263,7 @@ class MY_Email extends CI_Email
      */
     public function start_process()
     {
-        if ($this->external_delivery_forbidden()) {
-            log_message('error', 'STAGING email fence: worker externo não pode ser iniciado.');
-
-            return false;
-        }
-
-        $filename = FCPATH . 'index.php';
-        $exec = shell_exec("{$this->phpcli} {$filename} {$this->main_controller} > /dev/null &");
-
-        return $exec;
+        return false;
     }
 
     private function load_email_fence_helper(): void
@@ -282,8 +278,9 @@ class MY_Email extends CI_Email
     {
         $this->load_email_fence_helper();
 
-        return function_exists('mapos_email_external_delivery_forbidden')
-            && mapos_email_external_delivery_forbidden();
+        // Missing policy code is a hard deny: delivery must never fail open.
+        return ! function_exists('mapos_email_external_delivery_forbidden')
+            || mapos_email_external_delivery_forbidden();
     }
 
     /**
@@ -382,61 +379,7 @@ class MY_Email extends CI_Email
      */
     public function send_queue(): void
     {
-        if ($this->external_delivery_forbidden()) return;
-        $fence = $this->queue_fence();
-        if ($fence === null || ! $this->queueSchemaAvailable()) return;
-        $generation = $this->activeGeneration();
-        if (! $generation || ! $this->CI->db->table_exists('email_queue_attempts')) return;
-        $rows = $this->CI->db->where('status', 'pending')->where('source !=', 'automatic')
-            ->where('delivery_state', 'queued')->where('generation_id', (int) $generation->id)
-            ->where('id >', $fence)->where('id >', (int) $generation->activation_epoch)
-            ->where('created_at >=', $generation->activated_at)->order_by('id', 'asc')->limit(100)
-            ->get($this->table_email_queue)->result();
-        foreach ($rows as $row) $this->process_queue_row($row, $generation, $fence);
-    }
-
-    private function process_queue_row(object $row, object $generation, int $fence): void
-    {
-        $now = date('Y-m-d H:i:s');
-        $this->CI->db->trans_begin();
-        $this->CI->db->query(
-            "UPDATE email_queue SET status='sending',delivery_state='in_flight',attempts=COALESCE(attempts,0)+1,date=? WHERE id=? AND status='pending' AND delivery_state='queued' AND source!='automatic' AND generation_id=? AND id>? AND id>? AND created_at>=?",
-            [$now,(int) $row->id,(int) $generation->id,$fence,(int) $generation->activation_epoch,$generation->activated_at]
-        );
-        if ($this->CI->db->affected_rows() !== 1) { $this->CI->db->trans_rollback(); return; }
-        $attemptNo = (int) ($row->attempts ?? 0) + 1;
-        $this->CI->db->insert('email_queue_attempts', [
-            'queue_id'=>(int)$row->id,'attempt_no'=>$attemptNo,'started_at'=>$now,'outcome'=>'in_flight',
-            'smtp_accepted'=>null,'response_class'=>'unknown','detail_hash'=>null,
-        ]);
-        if ($this->CI->db->trans_status() === false) { $this->CI->db->trans_rollback(); return; }
-        $this->CI->db->trans_commit();
-        $row->attempts=$attemptNo;
-        $this->dispatchTransactionalRow($row);
-    }
-
-    private function dispatchTransactionalRow(object $row): void
-    {
-        $this->_headers = json_decode((string) $row->headers, true) ?: [];
-        if (! empty($row->message_id)) $this->_headers['Message-ID'] = $row->message_id;
-        $this->to(explode(', ', (string) $row->to));
-        $this->cc(! empty($row->cc) ? explode(', ', $row->cc) : []);
-        $this->bcc(! empty($row->bcc) ? explode(', ', $row->bcc) : []);
-        $this->message((string) $row->message);
-        $accepted = $this->send(true);
-        $state = $accepted ? 'accepted' : 'indeterminate';
-        $status = $accepted ? 'sent' : 'sending';
-        $now = date('Y-m-d H:i:s');
-        $this->CI->db->trans_begin();
-        $this->CI->db->where('id', (int) $row->id)->where('status', 'sending')->update($this->table_email_queue, [
-            'status' => $status, 'delivery_state' => $state, 'date' => $now,
-        ]);
-        $attempt = $this->CI->db->where('queue_id', (int) $row->id)->where('attempt_no', (int) $row->attempts)->limit(1)->get('email_queue_attempts')->row();
-        if ($attempt) $this->CI->db->where('id', (int) $attempt->id)->update('email_queue_attempts', [
-            'finished_at' => $now, 'outcome' => $state, 'smtp_accepted' => $accepted ? 1 : null,
-            'response_class' => $state, 'detail_hash' => hash('sha256', (string) $this->print_debugger()),
-        ]);
-        if ($this->CI->db->trans_status() === false) $this->CI->db->trans_rollback(); else $this->CI->db->trans_commit();
+        return;
     }
 
     /**
@@ -448,77 +391,18 @@ class MY_Email extends CI_Email
      */
     public function activateNewGeneration(string $actor): ?int
     {
-        if ($this->external_delivery_forbidden() || trim($actor) === '' || ! $this->CI->db->table_exists('email_queue_generations')) return null;
-        $meta = $this->CI->db->select('AUTO_INCREMENT')->from('information_schema.TABLES')
-            ->where('TABLE_SCHEMA', $this->CI->db->database)->where('TABLE_NAME', $this->table_email_queue)->get()->row();
-        $nextId = (int) ($meta->AUTO_INCREMENT ?? 0);
-        if ($nextId < 1) return null;
-        $activatedAt = date('Y-m-d H:i:s');
-        $this->CI->db->trans_begin();
-        $this->CI->db->where('enabled', 1)->update('email_queue_generations', ['enabled' => 0]);
-        $this->CI->db->insert('email_queue_generations', [
-            'activated_at' => $activatedAt,
-            'activation_epoch' => $nextId - 1,
-            'enabled' => 1,
-            'created_by' => substr($actor, 0, 64),
-        ]);
-        if ($this->CI->db->trans_status() === false) { $this->CI->db->trans_rollback(); return null; }
-        $id = (int) $this->CI->db->insert_id();
-        $this->CI->db->trans_commit();
-        return $id > 0 ? $id : null;
+        log_message('error', 'MapOS legacy email queue generation activation is disabled.');
+        return null;
     }
 
     public function enqueueTransactional(array $message): bool
     {
-        if ($this->external_delivery_forbidden() || ! $this->queueSchemaAvailable()) return false;
-        $generation = $this->activeGeneration();
-        if (! $generation) return false;
-        $to = (string) ($message['to'] ?? '');
-        $key = (string) ($message['idempotency_key'] ?? '');
-        $messageId = (string) ($message['message_id'] ?? '');
-        if ($key === '' || $messageId === '' || ! filter_var($to, FILTER_VALIDATE_EMAIL)) return false;
-        $now = date('Y-m-d H:i:s');
-        $headers = (array) ($message['headers'] ?? []);
-        $headers['Message-ID'] = $messageId;
-        $this->CI->db->query(
-            'INSERT IGNORE INTO email_queue (`to`,cc,bcc,message,headers,status,date,created_at,message_id,attempts,os_id,event,idempotency_key,source,delivery_state,generation_id,retry_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)',
-            [$to,'','',(string) ($message['body'] ?? ''),json_encode($headers, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),'pending',$now,$now,$messageId,0,$message['os_id'] ?? null,$message['event'] ?? null,$key,$message['source'] ?? 'transactional','queued',(int) $generation->id]
-        );
-        return $this->CI->db->affected_rows() === 1;
-    }
-
-    private function activeGeneration(): ?object
-    {
-        if (! $this->CI->db->table_exists('email_queue_generations')) return null;
-        return $this->CI->db->where('enabled', 1)->order_by('id', 'desc')->limit(1)->get('email_queue_generations')->row() ?: null;
-    }
-
-    private function queueSchemaAvailable(): bool
-    {
-        return $this->CI->db->field_exists('created_at', $this->table_email_queue)
-            && $this->CI->db->field_exists('generation_id', $this->table_email_queue);
+        log_message('error', 'MapOS email_queue insertion rejected; immediate delivery only.');
+        return false;
     }
 
     public function retry_queue(): void
     {
-        if ($this->external_delivery_forbidden()) {
-            log_message('error', 'STAGING email fence: retry bloqueado antes de qualquer alteração.');
-            return;
-        }
-        // A cerca legado também trava o retry: sem ela, nada de mover filas.
-        $fence = $this->queue_fence();
-        if ($fence === null) {
-            return;
-        }
-        // Never reopen expired sending, failed historical, or indeterminate records.
-        if (! $this->CI->db->field_exists('delivery_state', $this->table_email_queue)) return;
-        $generation = $this->activeGeneration();
-        if (! $generation) return;
-        $this->CI->db->where('status', 'failed')->where('delivery_state', 'retryable_pre_acceptance')
-            ->where('attempts <', 5)->where('retry_at <=', date('Y-m-d H:i:s'))
-            ->where('generation_id', (int) $generation->id)->where('id >', (int) $generation->activation_epoch)
-            ->where('id >', $fence)
-            ->where('created_at >=', $generation->activated_at)
-            ->update($this->table_email_queue, ['status' => 'pending', 'delivery_state' => 'queued']);
+        return;
     }
 }

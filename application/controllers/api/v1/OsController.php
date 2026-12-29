@@ -509,7 +509,22 @@ class OsController extends REST_Controller
                     $tecnicoAtual->email ?? null,
                     $emitenteAtual->email ?? null
                 );
-                $this->enviarOsStatusUmaVez($id, $statusNovo, $destinatarios, $emitenteAtual);
+                $this->load->library('email_delivery_service');
+                $transitionIdentity = $this->email_delivery_service->latestStatusTransitionIdentity((int) $id, $statusNovo);
+                $body = $this->load->view('os/emails/os', ['result'=>$osAtual,'produtos'=>$this->os_model->getProdutos($id),'servicos'=>$this->os_model->getServicos($id),'emitente'=>$emitenteAtual], true);
+                foreach ($destinatarios as $recipient) {
+                    $role = strcasecmp((string) $recipient, (string) ($osAtual->email ?? '')) === 0 ? 'cliente'
+                        : (strcasecmp((string) $recipient, (string) ($tecnicoAtual->email ?? '')) === 0 ? 'tecnico' : 'emitente');
+                    if ($role === 'cliente' && (! isset($osAtual->email) || ! filter_var((string) $osAtual->email, FILTER_VALIDATE_EMAIL))) continue;
+                    if ($role === 'tecnico' && empty($tecnicoAtual->email)) continue;
+                    if ($role === 'emitente' && empty($emitenteAtual->email)) continue;
+                    $this->email_delivery_service->automaticStatus(
+                        ['email_automatico'=>$this->getConfig('email_automatico'),'os_notification'=>$this->getConfig('os_notification'),'os_email_statuses'=>$this->getConfig('os_email_statuses')],
+                        (int) $id, $statusAnterior, $statusNovo, (int) substr($transitionIdentity, strlen('transition:')),
+                        $role, (string) $recipient, $body,
+                        ['From'=>$emitenteAtual->email,'Subject'=>'Ordem de Serviço - Editada','Return-Path'=>'']
+                    );
+                }
             }
 
             $this->load->model('mapos_model');
@@ -1238,69 +1253,23 @@ class OsController extends REST_Controller
 
     private function enviarOsPorEmail($idOs, $remetentes, $assunto)
     {
-        $dados = [];
-
-        $this->load->model('mapos_model');
-        $dados['result'] = $this->os_model->getById($idOs);
-        if (! isset($dados['result']->email)) {
-            return false;
-        }
-
-        $dados['produtos'] = $this->os_model->getProdutos($idOs);
-        $dados['servicos'] = $this->os_model->getServicos($idOs);
-        $dados['emitente'] = $this->mapos_model->getEmitente();
-        $emitente = $dados['emitente'];
-        if (! isset($emitente->email)) {
-            return false;
-        }
-
-        $html = $this->load->view('os/emails/os', $dados, true);
-
-        $this->load->model('email_model');
-
-        $remetentes = array_unique($remetentes);
-        foreach ($remetentes as $remetente) {
-            if ($remetente) {
-                $headers = ['From' => $emitente->email, 'Subject' => $assunto, 'Return-Path' => ''];
-                $email = [
-                    'to' => $remetente,
-                    'message' => $html,
-                    'status' => 'pending',
-                    'date' => date('Y-m-d H:i:s'),
-                    'headers' => json_encode($headers),
-                ];
-                $this->email_model->add('email_queue', $email);
-            } else {
-                $this->log_app('Email não adicionado a Lista de envio de e-mails. Verifique se o remetente esta cadastrado. OS ID: ' . $idOs);
-            }
-        }
-
-        return true;
-    }
-
-    private function enviarOsStatusUmaVez(int $osId, string $status, array $recipients, $issuer): void
-    {
-        if (! isset($issuer->email)) return;
-        $data = [
-            'result' => $this->os_model->getById($osId),
-            'produtos' => $this->os_model->getProdutos($osId),
-            'servicos' => $this->os_model->getServicos($osId),
-            'emitente' => $issuer,
-        ];
+        $data['result'] = $this->os_model->getById($idOs);
+        if (! isset($data['result']->email)) return false;
+        $data['produtos'] = $this->os_model->getProdutos($idOs);
+        $data['servicos'] = $this->os_model->getServicos($idOs);
+        $data['emitente'] = $this->mapos_model->getEmitente();
+        $issuer = $data['emitente'];
+        if (! isset($issuer->email)) return false;
         $body = $this->load->view('os/emails/os', $data, true);
-        $this->load->library('email');
-        foreach ($recipients as $recipient) {
-            $key = Email_queue_policy::eventKey($osId, $status, $recipient);
-            $this->email->send_status_notice_once([
-                'idempotency_key' => $key,
-                'os_id' => $osId,
-                'status' => $status,
-                'to' => $recipient,
-                'body' => $body,
-                'message_id' => '<mapos-status-' . substr($key, 0, 32) . '@status.invalid>',
-                'headers' => ['From' => $issuer->email, 'Subject' => 'Ordem de Serviço - Editada', 'Return-Path' => ''],
-            ]);
+        $this->load->library('email_delivery_service');
+        $manualNonce = bin2hex(random_bytes(24));
+        $accepted = true;
+        foreach (array_values(array_unique($remetentes)) as $recipient) {
+            if (! filter_var((string) $recipient, FILTER_VALIDATE_EMAIL)) continue;
+            $result = $this->email_delivery_service->manual($manualNonce, 'os:' . (int) $idOs, (string) $recipient, $body, ['From'=>$issuer->email,'Subject'=>$assunto,'Return-Path'=>'']);
+            if (($result['state'] ?? '') !== 'accepted') $accepted = false;
         }
+        return $accepted;
     }
 
     private function devolucaoEstoque($id)

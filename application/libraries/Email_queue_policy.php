@@ -17,10 +17,27 @@ final class Email_queue_policy
         ), static fn ($status) => $status !== '')));
     }
 
-    public static function automaticStatusAllowed(array $config, ?string $oldStatus, string $newStatus): bool
+    public static function automaticNotificationAllowed(array $config): bool
     {
         return (string) ($config['email_automatico'] ?? '0') === '1'
-            && (string) ($config['os_notification'] ?? 'nenhum') !== 'nenhum'
+            && in_array((string) ($config['os_notification'] ?? 'nenhum'), ['cliente', 'tecnico', 'emitente', 'todos'], true);
+    }
+
+    public static function automaticRecipientAllowed(array $config, string $role): bool
+    {
+        if (! self::automaticNotificationAllowed($config)) return false;
+        $mode = (string) ($config['os_notification'] ?? 'nenhum');
+        return match ($role) {
+            'cliente' => in_array($mode, ['cliente', 'todos'], true),
+            'tecnico' => in_array($mode, ['tecnico', 'todos'], true),
+            'emitente' => in_array($mode, ['emitente', 'todos'], true),
+            default => false,
+        };
+    }
+
+    public static function automaticStatusAllowed(array $config, ?string $oldStatus, string $newStatus): bool
+    {
+        return self::automaticNotificationAllowed($config)
             && $oldStatus !== null
             && trim($oldStatus) !== trim($newStatus)
             && in_array(trim($newStatus), self::selectedStatuses($config['os_email_statuses'] ?? $config['os_status_email_notify_list'] ?? null), true);
@@ -32,13 +49,12 @@ final class Email_queue_policy
      */
     public static function automaticEventAllowed(array $config, string $evento): bool
     {
-        if ((string) ($config['email_automatico'] ?? '0') !== '1') {
-            return false;
-        }
-        if ((string) ($config['os_notification'] ?? 'nenhum') === 'nenhum') {
+        if (! self::automaticNotificationAllowed($config)) {
             return false;
         }
         $selecionados = self::selectedStatuses($config['os_email_statuses'] ?? $config['os_status_email_notify_list'] ?? null);
+        if ($evento === 'status-portal') return true;
+        if ($evento === 'status-create') return in_array('Aberto', $selecionados, true);
         if ($evento === 'faturamento') {
             return (string) ($config['os_email_notificar_faturamento'] ?? '0') === '1'
                 || in_array('Faturado', $selecionados, true);
@@ -70,9 +86,9 @@ final class Email_queue_policy
         return [$responsible];
     }
 
-    public static function eventKey(int $osId, string $status, string $recipient): string
+    public static function eventKey(int $osId, string $status, string $recipient, string $eventIdentity = ''): string
     {
-        return hash('sha256', 'os-status' . "\0" . $osId . "\0" . mb_strtolower(trim($status)) . "\0" . mb_strtolower(trim($recipient)));
+        return hash('sha256', 'os-status' . "\0" . $osId . "\0" . mb_strtolower(trim($status)) . "\0" . mb_strtolower(trim($recipient)) . "\0" . trim($eventIdentity));
     }
 
     public static function manualKey(string $nonce, string $resource, string $recipient): ?string

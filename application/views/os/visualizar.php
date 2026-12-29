@@ -148,6 +148,7 @@ $textos = [
             <?php } ?>
             <form method="post" action="<?= e(site_url('os/enviar_email/' . $idOs)) ?>" class="inline">
                 <input type="hidden" name="<?= e($this->security->get_csrf_token_name()) ?>" value="<?= e($this->security->get_csrf_hash()) ?>">
+                <input type="hidden" name="email_manual_nonce" value="<?= e((string) ($email_manual_nonce ?? '')) ?>">
                 <?= component('button', ['label' => 'E-mail', 'icon' => 'mail', 'variant' => 'ghost', 'type' => 'submit']) ?>
             </form>
             <?php if ($pode['cobrar'] && $gateways !== []) { ?>

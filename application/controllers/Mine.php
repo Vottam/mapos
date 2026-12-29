@@ -449,11 +449,12 @@ class Mine extends CI_Controller
             redirect(site_url('mine/cobrancas/'));
         }
         try {
-            $this->cobrancas_model->enviarEmail((int) $cobranca->idCobranca);
-            $this->session->set_flashdata('success', 'E-mail adicionado à fila.');
+            $result = $this->cobrancas_model->enviarEmail((int) $cobranca->idCobranca);
+            $accepted = is_array($result) && (($result['state'] ?? '') === 'accepted');
+            $this->session->set_flashdata($accepted ? 'success' : 'error', $accepted ? 'E-mail aceito pelo transporte; isso não confirma entrega na caixa postal.' : 'E-mail não aceito; nenhum reenvio automático será feito.');
         } catch (Throwable $e) {
-            log_message('error', 'Falha ao enfileirar cobrança do portal: ' . hash('sha256', $e->getMessage()));
-            $this->session->set_flashdata('error', 'Não foi possível adicionar o e-mail à fila.');
+            log_message('error', 'Falha no envio imediato de cobrança: ' . hash('sha256', $e->getMessage()));
+            $this->session->set_flashdata('error', 'Não foi possível aceitar o e-mail no transporte.');
         }
 
         redirect(site_url('mine/cobrancas/'));
@@ -816,22 +817,19 @@ class Mine extends CI_Controller
                 $portalConfig = [];
                 foreach ($configRows as $configRow) $portalConfig[$configRow->config] = $configRow->valor;
                 $destinatarios = Email_queue_policy::portalRecipients($portalConfig, $responsavel->email ?? null);
-                if ($destinatarios !== []) {
+                if ($destinatarios !== [] && Email_queue_policy::automaticEventAllowed($portalConfig, 'status-create')) {
                     $this->load->model('mapos_model');
                     $this->load->model('os_model');
                     $osCriada = $this->os_model->getById((int) $id);
                     $emitente = $this->mapos_model->getEmitente();
                     if ($emitente && ! empty($emitente->email)) {
                         $body = $this->load->view('os/emails/os', ['result'=>$osCriada,'produtos'=>[],'servicos'=>[],'emitente'=>$emitente], true);
-                        $this->load->library('email');
-                        $this->load->model('email_model');
+                        $this->load->library('email_delivery_service');
                         foreach ($destinatarios as $recipient) {
-                            $key = Email_queue_policy::eventKey((int) $id, 'Aberto', $recipient);
-                            $this->email->send_status_notice_once([
-                                'idempotency_key'=>$key, 'os_id'=>(int)$id, 'status'=>'Aberto', 'to'=>$recipient,
-                                'body'=>$body, 'message_id'=>'<mapos-portal-'.substr($key,0,32).'@status.invalid>',
-                                'headers'=>['From'=>$emitente->email,'Subject'=>'Nova OS aberta pelo portal #'.(int)$id,'Return-Path'=>''],
-                            ]);
+                            $this->email_delivery_service->automaticEvent(
+                                $portalConfig, (int) $id, 'status-create', 'portal-create:' . (int) $id, 'tecnico', (string) $recipient, $body,
+                                ['From'=>$emitente->email,'Subject'=>'Nova OS aberta pelo portal #' . (int) $id,'Return-Path'=>'']
+                            );
                         }
                     }
                 }
@@ -919,9 +917,9 @@ class Mine extends CI_Controller
             $id = $this->clientes_model->add('clientes', $data);
 
             if ($id > 0) {
-                $this->enviarEmailBoasVindas($id);
+                $boasVindas = $this->enviarEmailBoasVindas($id);
                 $this->enviarEmailTecnicoNotificaClienteNovo($id);
-                $this->session->set_flashdata('success', 'Cadastro realizado com sucesso! <br> Um e-mail de boas vindas será enviado para ' . $data['email']);
+                $this->session->set_flashdata('success', 'Cadastro realizado com sucesso!' . ($boasVindas ? ' O e-mail de boas-vindas foi aceito pelo transporte.' : ' O e-mail de boas-vindas não foi aceito; não haverá reenvio automático.'));
                 redirect(base_url() . 'index.php/mine');
             } else {
                 $this->session->set_flashdata('error', 'Falha ao realizar cadastro!');
@@ -1028,15 +1026,9 @@ class Mine extends CI_Controller
             'Subject' => $assunto,
             'Return-Path' => '',
         ];
-        $email = [
-            'to' => $remetente,
-            'message' => $html,
-            'status' => 'pending',
-            'date' => date('Y-m-d H:i:s'),
-            'headers' => json_encode($headers),
-        ];
-
-        return $this->email_model->add('email_queue', $email);
+        $this->load->library('email_delivery_service');
+        $result = $this->email_delivery_service->passwordRecovery((string) ($dados['resets_de_senha']->token ?? ''), (string) $clienteEmail, $html, $headers);
+        return ($result['state'] ?? '') === 'accepted';
     }
 
     public function enviarOsPorEmail($idOs, $remetentes, $assunto)
@@ -1061,26 +1053,16 @@ class Mine extends CI_Controller
 
         $html = $this->load->view('os/emails/os', $dados, true);
 
-        $this->load->model('email_model');
-
-        $remetentes = array_unique($remetentes);
-        foreach ($remetentes as $remetente) {
-            $headers = [
-                'From' => $emitente->email,
-                'Subject' => $assunto,
-                'Return-Path' => '',
-            ];
-            $email = [
-                'to' => $remetente,
-                'message' => $html,
-                'status' => 'pending',
-                'date' => date('Y-m-d H:i:s'),
-                'headers' => json_encode($headers),
-            ];
-            $this->email_model->add('email_queue', $email);
+        $accepted = true;
+        $this->load->library('email_delivery_service');
+        $manualNonce = bin2hex(random_bytes(24));
+        foreach (array_values(array_unique($remetentes)) as $remetente) {
+            if (! filter_var((string) $remetente, FILTER_VALIDATE_EMAIL)) continue;
+            $result = $this->email_delivery_service->manual($manualNonce, 'os:' . (int) $idOs, (string) $remetente, $html,
+                ['From'=>$emitente->email,'Subject'=>$assunto,'Return-Path'=>'']);
+            if (($result['state'] ?? '') !== 'accepted') $accepted = false;
         }
-
-        return true;
+        return $accepted;
     }
 
     private function enviarEmailBoasVindas($id)
@@ -1105,49 +1087,33 @@ class Mine extends CI_Controller
             'Subject' => $assunto,
             'Return-Path' => '',
         ];
-        $email = [
-            'to' => $remetente->email,
-            'message' => $html,
-            'status' => 'pending',
-            'date' => date('Y-m-d H:i:s'),
-            'headers' => json_encode($headers),
-        ];
-
-        return $this->email_model->add('email_queue', $email);
+        $this->load->library('email_delivery_service');
+        $result = $this->email_delivery_service->automaticRegistration(
+            $this->email_delivery_service->configuration(), 'welcome', (int) $id, 'cliente', (string) ($remetente->email ?? ''), $html, $headers, 'customer-created:' . (int) $id
+        );
+        return ($result['state'] ?? '') === 'accepted';
     }
 
     private function enviarEmailTecnicoNotificaClienteNovo($id)
     {
-        $dados = [];
         $this->load->model('mapos_model');
         $this->load->model('clientes_model', '', true);
         $this->load->model('usuarios_model');
-
-        $dados['emitente'] = $this->mapos_model->getEmitente();
-        $dados['cliente'] = $this->clientes_model->getById($id);
-
-        $emitente = $dados['emitente'];
-        $assunto = 'Novo Cliente Cadastrado no Sistema';
-
-        $usuarios = [];
-        $usuarios = $this->usuarios_model->getAll();
-
-        foreach ($usuarios as $usuario) {
-            $dados['usuario'] = $usuario;
+        $emitente = $this->mapos_model->getEmitente();
+        $cliente = $this->clientes_model->getById($id);
+        if (! $emitente || empty($emitente->email) || ! $cliente) return;
+        $this->load->library('email_delivery_service');
+        $config = $this->email_delivery_service->configuration();
+        foreach ($this->usuarios_model->getAll() as $usuario) {
+            if (! filter_var((string) ($usuario->email ?? ''), FILTER_VALIDATE_EMAIL)) continue;
+            $dados = ['emitente' => $emitente, 'cliente' => $cliente, 'usuario' => $usuario];
             $html = $this->load->view('os/emails/clientenovonotifica', $dados, true);
-            $headers = [
-                'From' => "\"$emitente->nome\" <$emitente->email>",
-                'Subject' => $assunto,
-                'Return-Path' => '',
-            ];
-            $email = [
-                'to' => $usuario->email,
-                'message' => $html,
-                'status' => 'pending',
-                'date' => date('Y-m-d H:i:s'),
-                'headers' => json_encode($headers),
-            ];
-            $this->email_model->add('email_queue', $email);
+            $headers = ['From'=>'"' . $emitente->nome . '" <' . $emitente->email . '>','Subject'=>'Novo Cliente Cadastrado no Sistema','Return-Path'=>''];
+            $result = $this->email_delivery_service->automaticRegistration(
+                $config, 'customer-registration-notice', (int) $id, 'tecnico', (string) $usuario->email, $html, $headers,
+                'customer-created:' . (int) $id . ':user:' . (int) $usuario->idUsuarios
+            );
+            if (($result['state'] ?? '') !== 'accepted') log_message('warning', 'MapOS new-customer notice was not accepted; no retry scheduled.');
         }
     }
 

@@ -1,0 +1,10 @@
+{
+    "contract": "mapos-email-immediate-terminal",
+    "contract_version": 1,
+    "queue_dispatch": "disabled",
+    "queue_writers": "disabled",
+    "historical_queue": "audit_only",
+    "worker_routes": "inert",
+    "ledger_table": "email_status_notice_ledger",
+    "enabled_generations": 0
+}
