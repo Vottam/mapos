@@ -109,6 +109,17 @@ class MY_Email extends CI_Email
                     return ['sent' => false, 'state' => 'rejected_permanent', 'classification' => 'invalid_message'];
                 }
             }
+            // RFC 5322 exige Date e To no cabecalho. O caminho imediato substitui
+            // $this->_headers por um array proprio, perdendo o Date que o
+            // CI_Email::clear() define e sem preencher o To (so ha RCPT no
+            // envelope). Sem eles o rspamd penaliza MISSING_DATE/MISSING_TO e
+            // receptores estritos podem recusar a mensagem.
+            if (! isset($headers['Date']) || trim((string) $headers['Date']) === '') {
+                $headers['Date'] = date('r'); // RFC 2822, igual ao CI_Email::_set_date()
+            }
+            if (! isset($headers['To']) || trim((string) $headers['To']) === '') {
+                $headers['To'] = $recipient;
+            }
             $this->_headers = $headers;
             $this->_headers['Message-ID'] = (string) $message['message_id'];
             $this->_recipients = [$recipient];
