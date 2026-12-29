@@ -815,6 +815,11 @@ class Mine extends CI_Controller
                 ]);
             }
             if (($criada['ok'] ?? false) && is_numeric($id = $criada['os_id'] ?? null)) {
+                // O bloco de notificacao do portal roda em TODA OS criada pelo
+                // cliente; sem carregar o modelo a tela inteira retorna 500 e a
+                // OS ja gravada fica sem confirmacao para o cliente.
+                $this->load->model('usuarios_model');
+                require_once APPPATH . 'libraries/Email_queue_policy.php';
                 $responsavel = $this->usuarios_model->getById((int) $data['usuarios_id']);
                 $configRows = $this->db->get('configuracoes')->result();
                 $portalConfig = [];
