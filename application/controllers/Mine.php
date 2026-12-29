@@ -450,8 +450,11 @@ class Mine extends CI_Controller
         }
         try {
             $result = $this->cobrancas_model->enviarEmail((int) $cobranca->idCobranca);
-            $accepted = is_array($result) && (($result['state'] ?? '') === 'accepted');
-            $this->session->set_flashdata($accepted ? 'success' : 'error', $accepted ? 'E-mail aceito pelo transporte; isso não confirma entrega na caixa postal.' : 'E-mail não aceito; nenhum reenvio automático será feito.');
+            $this->load->library('email_delivery_service');
+            $desfecho = is_array($result)
+                ? Email_delivery_service::operatorOutcome((string) ($result['state'] ?? ''))
+                : ['level' => 'error', 'message' => 'Envio de cobrança não realizado; nenhum reenvio automático será feito.'];
+            $this->session->set_flashdata($desfecho['level'], $desfecho['message']);
         } catch (Throwable $e) {
             log_message('error', 'Falha no envio imediato de cobrança: ' . hash('sha256', $e->getMessage()));
             $this->session->set_flashdata('error', 'Não foi possível aceitar o e-mail no transporte.');

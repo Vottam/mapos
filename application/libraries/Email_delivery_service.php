@@ -168,6 +168,60 @@ final class Email_delivery_service
         return $this->CI->email->send_status_notice_once($message);
     }
 
+    /**
+     * Mensagem operacional para um estado terminal de envio imediato.
+     *
+     * O caso `indeterminate` (falha depois de o terminador SMTP ter sido
+     * escrito: a aceitacao pelo par nao pode ser descartada) nunca pode ser
+     * apresentado como "nao enviado" sem avisar do risco de duplicacao em uma
+     * nova tentativa manual explicita.
+     *
+     * @return array{level:string,message:string}
+     */
+    public static function operatorOutcome(string $state): array
+    {
+        return match ($state) {
+            'accepted' => ['level' => 'success', 'message' => 'E-mail aceito pelo transporte; isso não confirma entrega na caixa postal.'],
+            'indeterminate' => ['level' => 'error', 'message' => 'Resultado indeterminado: o servidor SMTP pode ter aceitado a mensagem antes da falha. Nenhum reenvio automático será feito. Confira a caixa de entrada antes de tentar novamente — uma nova tentativa explícita pode duplicar o e-mail.'],
+            'duplicate_or_invalid' => ['level' => 'error', 'message' => 'Esta ação de envio já foi processada ou é inválida; nenhuma nova mensagem foi enviada.'],
+            'rejected_permanent' => ['level' => 'error', 'message' => 'O servidor SMTP recusou o e-mail definitivamente; nenhum reenvio automático será feito.'],
+            'rejected_temporary' => ['level' => 'error', 'message' => 'O servidor SMTP recusou o e-mail temporariamente; nenhum reenvio automático será feito.'],
+            'transport_forbidden' => ['level' => 'error', 'message' => 'O envio externo de e-mail está bloqueado neste ambiente.'],
+            'commercially_disabled' => ['level' => 'error', 'message' => 'Notificação de e-mail desativada pela configuração comercial.'],
+            'event_not_confirmed' => ['level' => 'error', 'message' => 'Evento comercial não confirmado; nenhuma notificação foi enviada.'],
+            default => ['level' => 'error', 'message' => 'O e-mail não foi aceito pelo transporte; nenhum reenvio automático será feito.'],
+        };
+    }
+
+    /**
+     * Consolida varios destinatarios de uma acao em uma unica mensagem.
+     * Prioridade: indeterminado (risco de duplicacao) > recusa > duplicado > aceito.
+     *
+     * @param array<int,array<string,mixed>> $results
+     * @return array{level:string,message:string}
+     */
+    public static function aggregateOutcome(array $results): array
+    {
+        $states = [];
+        foreach ($results as $result) {
+            if (is_array($result) && isset($result['state'])) {
+                $states[] = (string) $result['state'];
+            }
+        }
+        if ($states === []) {
+            return self::operatorOutcome('');
+        }
+        foreach (['indeterminate', 'rejected_permanent', 'rejected_temporary', 'transport_forbidden', 'commercially_disabled', 'event_not_confirmed', 'duplicate_or_invalid'] as $priority) {
+            if (in_array($priority, $states, true)) {
+                return self::operatorOutcome($priority);
+            }
+        }
+        if (in_array('accepted', $states, true)) {
+            return self::operatorOutcome('accepted');
+        }
+        return self::operatorOutcome($states[0]);
+    }
+
     public function latestStatusTransitionIdentity(int $osId, string $newStatus): string
     {
         return $this->CI->email->latestStatusTransitionIdentity($osId, $newStatus);

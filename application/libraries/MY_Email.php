@@ -36,6 +36,8 @@ class MY_Email extends CI_Email
     private $smtpReplyCode = null;
     protected string $lastDeliveryOutcome = 'unknown';
     protected string $lastImmediateFailure = '';
+    protected ?string $lastSmtpCode = null;
+    private bool $deliveryDecided = false;
 
     /**
      * Constructor
@@ -97,12 +99,14 @@ class MY_Email extends CI_Email
         $this->smtpPhase = 'before_data';
         $this->smtpReplyCode = null;
         $this->lastDeliveryOutcome = 'unknown';
+        $this->lastSmtpCode = null;
+        $this->deliveryDecided = false;
         try {
             $headers = (array) ($message['headers'] ?? []);
             foreach (['From', 'Subject'] as $requiredHeader) {
                 if (! isset($headers[$requiredHeader]) || trim((string) $headers[$requiredHeader]) === '') {
-                    $this->finishImmediateNotice($key, 'rejected_permanent');
-                    return ['sent' => false, 'state' => 'rejected_permanent'];
+                    $this->finishImmediateNotice($key, 'rejected_permanent', 'invalid_message');
+                    return ['sent' => false, 'state' => 'rejected_permanent', 'classification' => 'invalid_message'];
                 }
             }
             $this->_headers = $headers;
@@ -113,13 +117,14 @@ class MY_Email extends CI_Email
             $this->_body = (string) ($message['body'] ?? '');
             $accepted = parent::send(false);
             $state = $accepted ? 'accepted' : ($this->lastDeliveryOutcome === 'permanent_pre_acceptance' ? 'rejected_permanent' : ($this->lastDeliveryOutcome === 'temporary_pre_acceptance' ? 'rejected_temporary' : 'indeterminate'));
-            $this->finishImmediateNotice($key, $state);
-            return ['sent' => $accepted, 'state' => $state];
+            $classification = $this->deliveryClassification($state);
+            $this->finishImmediateNotice($key, $state, $classification);
+            return ['sent' => $accepted, 'state' => $state, 'classification' => $classification, 'smtp_code' => $this->lastSmtpCode];
         } catch (Throwable $e) {
             $this->lastImmediateFailure = get_class($e) . ': ' . $e->getMessage();
-            $this->finishImmediateNotice($key, 'indeterminate');
+            $this->finishImmediateNotice($key, 'indeterminate', 'post_acceptance_indeterminate');
             log_message('error', 'E-mail MapOS terminal indeterminate; detail_hash=' . hash('sha256', $e->getMessage()));
-            return ['sent' => false, 'state' => 'indeterminate'];
+            return ['sent' => false, 'state' => 'indeterminate', 'classification' => 'post_acceptance_indeterminate'];
         } finally {
             $this->clear(true);
         }
@@ -135,12 +140,44 @@ class MY_Email extends CI_Email
         return $this->CI->db->affected_rows() === 1;
     }
 
-    private function finishImmediateNotice(string $key, string $state): void
+    private function finishImmediateNotice(string $key, string $state, string $classification = ''): void
     {
-        $this->CI->db->query(
-            'UPDATE email_status_notice_ledger SET state=?,finished_at=? WHERE idempotency_key=? AND state=\'claimed\'',
-            [$state, date('Y-m-d H:i:s'), $key]
-        );
+        if ($classification === '') {
+            $classification = $this->deliveryClassification($state);
+        }
+        try {
+            $this->CI->db->query(
+                'UPDATE email_status_notice_ledger SET state=?, classification=?, smtp_code=?, finished_at=? WHERE idempotency_key=? AND state=\'claimed\'',
+                [$state, $classification, $this->lastSmtpCode, date('Y-m-d H:i:s'), $key]
+            );
+        } catch (Throwable $e) {
+            // O estado terminal ja foi decidido no transporte; uma falha de
+            // gravacao nao pode virar erro fatal na requisicao do operador.
+            log_message('error', 'E-mail MapOS ledger write failed; state=' . $state . ' detail_hash=' . hash('sha256', $e->getMessage()));
+        }
+    }
+
+    /**
+     * Terminal delivery class, independent of the commercial/policy state.
+     *
+     * accepted                     = transport accepted the message (class D)
+     * server_rejected              = server answered 4xx/5xx explicitly (class C)
+     * pre_acceptance_failure       = failure provably before acceptance (class A)
+     * post_acceptance_indeterminate= acceptance cannot be ruled out (class B)
+     * invalid_message              = refused locally before any transport
+     */
+    private function deliveryClassification(string $state): string
+    {
+        if ($state === 'accepted') {
+            return 'accepted';
+        }
+        if ($state === 'indeterminate') {
+            return 'post_acceptance_indeterminate';
+        }
+        if ($this->lastSmtpCode !== null && preg_match('/^[245]\d\d$/', (string) $this->lastSmtpCode)) {
+            return 'server_rejected';
+        }
+        return 'pre_acceptance_failure';
     }
 
     public function latestStatusTransitionIdentity(int $osId, string $newStatus): string
@@ -182,13 +219,22 @@ class MY_Email extends CI_Email
         $this->smtpPhase = 'before_data';
         $this->smtpReplyCode = null;
         $this->lastDeliveryOutcome = 'unknown';
+        $this->lastSmtpCode = null;
         $result = parent::_send_with_smtp();
         if ($result) {
             $this->lastDeliveryOutcome = 'accepted';
+            $this->lastSmtpCode = '250';
+            $this->deliveryDecided = true;
             return true;
         }
         if ($this->smtpPhase === 'await_acceptance' && $this->lastDeliveryOutcome === 'unknown') {
             $this->lastDeliveryOutcome = 'indeterminate';
+            $this->deliveryDecided = true;
+        }
+        if ($this->deliveryDecided) {
+            // Decisao terminal ja tomada apos o terminador (ou na escrita dele).
+            // Respostas tardias lidas em QUIT/RSET nao podem reclassificar.
+            return false;
         }
         if ($this->smtpReplyCode !== null && (int) $this->smtpReplyCode[0] === 4) {
             $this->lastDeliveryOutcome = 'temporary_pre_acceptance';
@@ -199,6 +245,7 @@ class MY_Email extends CI_Email
         } else {
             $this->lastDeliveryOutcome = 'indeterminate';
         }
+        $this->lastSmtpCode = $this->smtpReplyCode;
         return false;
     }
 
@@ -207,10 +254,11 @@ class MY_Email extends CI_Email
         $start = count($this->_debug_msg);
         $result = parent::_send_command($cmd, $data);
         if ($cmd === 'data' && $result) $this->smtpPhase = 'body';
-        if (! $result && $this->smtpPhase !== 'await_acceptance') {
+        if (! $result && ! $this->deliveryDecided && $this->smtpPhase !== 'await_acceptance') {
             $replyText = strip_tags(implode("\n", array_slice($this->_debug_msg, $start)));
-            if (preg_match('/(?:^|\\s)([245]\\d\\d)(?:\\s|$)/m', $replyText, $match)) {
+            if (preg_match('/(?:^|\s)([245]\d\d)(?:\s|$)/m', $replyText, $match)) {
                 $this->smtpReplyCode = $match[1];
+                $this->lastSmtpCode = $match[1];
                 $this->lastDeliveryOutcome = (int) $match[1][0] === 4 ? 'temporary_pre_acceptance' : 'permanent_pre_acceptance';
             }
         }
@@ -222,8 +270,10 @@ class MY_Email extends CI_Email
         $reply = parent::_get_smtp_data();
         if ($this->smtpPhase === 'await_acceptance') {
             $this->smtpPhase = 'classified';
-            if (preg_match('/^([245]\\d\\d)/', trim($reply), $match)) {
+            $this->deliveryDecided = true;
+            if (preg_match('/^([245]\d\d)/', trim($reply), $match)) {
                 $this->smtpReplyCode = $match[1];
+                $this->lastSmtpCode = $match[1];
                 $this->lastDeliveryOutcome = (int) $match[1][0] === 2 ? 'accepted' : ((int) $match[1][0] === 4 ? 'temporary_pre_acceptance' : 'permanent_pre_acceptance');
             } else {
                 $this->lastDeliveryOutcome = 'indeterminate';
@@ -235,11 +285,22 @@ class MY_Email extends CI_Email
     protected function _send_data($data)
     {
         $phase = $this->smtpPhase;
-        $result = parent::_send_data($data);
-        if ($phase === 'body' && trim($data) === '.' && $result) {
+        if ($phase === 'body' && trim((string) $data) === '.') {
+            // A partir do instante em que o terminador comeca a ser escrito a
+            // aceitacao pelo par nao pode mais ser descartada: falha de escrita
+            // aqui e resultado indeterminado, nunca "temporario antes do DATA".
             $this->smtpPhase = 'await_acceptance';
-        } elseif (! $result && $phase !== 'await_acceptance') {
+            $result = parent::_send_data($data);
+            if (! $result) {
+                $this->lastDeliveryOutcome = 'indeterminate';
+                $this->deliveryDecided = true;
+            }
+            return $result;
+        }
+        $result = parent::_send_data($data);
+        if (! $result && ! $this->deliveryDecided && $phase !== 'await_acceptance') {
             $this->smtpReplyCode = '421';
+            $this->lastSmtpCode = '421';
             $this->lastDeliveryOutcome = 'temporary_pre_acceptance';
         }
         return $result;

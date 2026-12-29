@@ -316,6 +316,30 @@ class Cobrancas extends MY_Controller
             redirect(base_url());
         }
 
-        $this->agirSobreCobranca((int) $this->uri->segment(3), 'enviarEmail', 'E-mail aceito pelo transporte (não confirma entrega).', 'Não foi possível aceitar o e-mail.');
+        if ($this->input->method() !== 'post') {
+            $this->session->set_flashdata('error', 'Use o botão da tela para esta ação.');
+            redirect('cobrancas/cobrancas');
+        }
+
+        $id = (int) $this->uri->segment(3);
+        $destino = $this->destinoDaAcao($id);
+        if ($id <= 0 || ! $this->cobrancas_model->getById($id)) {
+            $this->session->set_flashdata('error', 'Cobrança não encontrada.');
+            redirect('cobrancas/cobrancas');
+        }
+
+        // O estado terminal do transporte decide a mensagem: em especial
+        // `indeterminate` avisa que uma nova tentativa pode duplicar o e-mail.
+        try {
+            $result = $this->cobrancas_model->enviarEmail($id);
+            $this->load->library('email_delivery_service');
+            $desfecho = is_array($result)
+                ? Email_delivery_service::operatorOutcome((string) ($result['state'] ?? ''))
+                : ['level' => 'error', 'message' => 'Não foi possível aceitar o e-mail.'];
+        } catch (Exception $e) {
+            $desfecho = ['level' => 'error', 'message' => $e->getMessage() !== '' ? $e->getMessage() : 'Não foi possível aceitar o e-mail.'];
+        }
+        $this->session->set_flashdata($desfecho['level'], $desfecho['message']);
+        redirect($destino);
     }
 }

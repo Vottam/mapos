@@ -1926,16 +1926,14 @@ class Os extends MY_Controller
                 }
             }
 
-            $enviouEmail = $this->enviarOsPorEmail($idOs, $remetentes, 'Ordem de Serviço', $manualNonce);
+            $resultados = $this->enviarOsPorEmail($idOs, $remetentes, 'Ordem de Serviço', $manualNonce);
+            $desfecho = Email_delivery_service::aggregateOutcome(is_array($resultados) ? $resultados : []);
+            $this->session->set_flashdata($desfecho['level'], $desfecho['message']);
 
-            if ($enviouEmail) {
-                $this->session->set_flashdata('success', 'O e-mail foi aceito pelo transporte.');
+            if ($desfecho['level'] === 'success') {
                 log_info('Enviou e-mail para o cliente: ' . $this->data['result']->nomeCliente . '. E-mail: ' . $this->data['result']->email);
-                redirect(site_url('os'));
-            } else {
-                $this->session->set_flashdata('error', 'Ocorreu um erro ao enviar e-mail.');
-                redirect(site_url('os'));
             }
+            redirect(site_url('os'));
         }
 
         $this->session->set_flashdata('success', 'O sistema está com uma configuração ativada para não notificar. Entre em contato com o administrador.');
@@ -3586,24 +3584,23 @@ class Os extends MY_Controller
     private function enviarOsPorEmail($idOs, $remetentes, $assunto, ?string $manualNonce = null)
     {
         $data['result'] = $this->os_model->getById($idOs);
-        if (! isset($data['result']->email)) return false;
+        if (! isset($data['result']->email)) return [];
         $data['produtos'] = $this->os_model->getProdutos($idOs);
         $data['servicos'] = $this->os_model->getServicos($idOs);
         $data['emitente'] = $this->mapos_model->getEmitente();
         $issuer = $data['emitente'];
-        if (! isset($issuer->email)) return false;
+        if (! isset($issuer->email)) return [];
         $body = $this->load->view('os/emails/os', $data, true);
         $this->load->library('email_delivery_service');
         $manualNonce = $manualNonce !== null && $manualNonce !== ''
             ? $manualNonce
             : $this->email_delivery_service->createActionNonce();
-        $allAccepted = true;
+        $results = [];
         foreach (array_values(array_unique($remetentes)) as $recipient) {
             if (! filter_var((string) $recipient, FILTER_VALIDATE_EMAIL)) continue;
-            $result = $this->email_delivery_service->manual($manualNonce, 'os:' . (int) $idOs, (string) $recipient, $body, ['From'=>$issuer->email,'Subject'=>$assunto,'Return-Path'=>'']);
-            if (($result['state'] ?? '') !== 'accepted') $allAccepted = false;
+            $results[] = $this->email_delivery_service->manual($manualNonce, 'os:' . (int) $idOs, (string) $recipient, $body, ['From'=>$issuer->email,'Subject'=>$assunto,'Return-Path'=>'']);
         }
-        return $allAccepted;
+        return $results;
     }
 
     public function adicionarAnotacao()
