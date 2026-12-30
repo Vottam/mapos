@@ -119,3 +119,61 @@ Atualização de manutenção da série 5 aplicada primeiro no STAGING
 - Contenção da fila de e-mails e fence permanecem conforme política existente; zero despacho externo na promoção. Não reabrir nem alterar nesta fase.
 - Fork remoto: `origin/master=f4fcbc4d517baff401c8b76b8949fff74d0f2662`, default `master` e visibilidade pública (repositório público no GitHub). `origin/master` é ancestral confirmado das refs locais de STAGING/release: `origin/master...0061b0c1` = `0/42` e `origin/master...08ba8f66` = `0/42` (42 commits exclusivos da ponta local, não divergência lateral). O `master` local `4d230b881d0747b027ec114c746ff910f1330471` está 68 commits atrás de `origin/master` e não deve ser usado como fonte de push. O avanço de `origin/master` para a release é fast-forward, sem branch de integração e sem force-push; após autorização explícita, publicar a ref de release e a tag `v5.3.4-mastertrend.1` com refspec explícito. Nenhum push executado nesta tarefa; segredos, env, dados e credenciais continuam fora do versionamento.
 - Atualizações futuras: tag upstream fixa → fetch → diff sem pull indiscriminado → integrar numa branch isolada preservando customizações → backup/rollback → validar e homologar no STAGING → LIVE só com autorização explícita. Regressões futuras corrigir primeiro no STAGING. Não iniciar HOTFIX-02 ou v6 durante o encerramento.
+
+
+## Adendo — promoção LIVE da correção de e-mail 5.3.4 (2026-12-30)
+
+Missão `KVM4_MAPOS_534_EMAIL_DEFINITIVE_LIVE_PROMOTION`; evidências em
+`/root/hermes-audits/KVM4_MAPOS_534_EMAIL_DEFINITIVE_LIVE_PROMOTION_20261230T012408Z/`.
+Contrato vigente: `docs/mapos-email-delivery-contract.md`.
+
+Commit de código promovido: `489728557e5fa34ca246c50f54731a677621b030`
+(linhagem `93e172cc` → `bc0d0a47` → `d6dd6871` → `43afa9c2` / merge `8772e13b`).
+
+### Delta aplicado no docroot servido (24 arquivos)
+
+- Manifesto certificado (20 arquivos) **+ 5 arquivos de e-mail descobertos fora do manifesto**
+  por varredura da árvore completa (todos com diff integralmente de escopo de e-mail):
+  `application/models/Cobrancas_model.php`, `application/views/os/visualizar.php`
+  (input `email_manual_nonce`), `application/libraries/Gateways/{Asaas,GerencianetSdk,MercadoPago}.php`.
+- 4 arquivos MIXED (`Os.php`, `Mine.php`, `Cobrancas.php`, `api/v1/OsController.php`)
+  aplicados por patch de escopo (`diff LIVE→candidato`); resultado hash-idêntico ao candidato.
+- **Não** promovidos (diferenças legítimas/fora de escopo): `application/database/migrations/20261221120000_add_calendario_operacional.php`
+  (LIVE tem o guard CLI, mais novo que o STAGING), `composer.json`, `DESIGN.md`, `install.bat`,
+  e o módulo de calendário operacional (HOTFIX/HOM ainda só no STAGING).
+- Escrita atômica por arquivo (tmp na mesma pasta + `rename`), owner/mode preservados;
+  paridade host↔container por SHA-256 nos 24 arquivos.
+
+### Banco (LIVE)
+
+- Migration `20261229010000_add_email_delivery_classification.php` aplicada
+  (`classification`, `smtp_code` em `email_status_notice_ledger`; aditiva, sem tocar linhas).
+- Ledger de migrations: `20261229010000`. Dados comerciais inalterados
+  (os=368, lançamentos=221, clientes=218, produtos=165, vendas=13, `email_queue` sent=286).
+
+### Transporte e identidade
+
+- Instância Postfix dedicada instalada em `/etc/postfix-mapos` (spool/data próprios),
+  listener `172.26.0.1:2526`, unidade `postfix-mapos.service` habilitada no boot.
+- `transport.mapos`: domínio próprio entregue pelo serviço `dovecot` (pipe
+  `/usr/libexec/dovecot/deliver`), igual ao MTA compartilhado. Não usar `[127.0.0.1]:25`
+  (loop detection) nem `172.26.0.1:2525` (cliente do host é mascarado para `72.61.133.138`).
+- OpenDKIM `TrustedHosts`: `172.26.0.5` (obsoleto) → `172.26.0.4` (IP real do PHP),
+  escopo `/32`. Compose LIVE ganhou `ipv4_address` fixo (php `.4`, nginx `.3`).
+- `.env` servido editado **in-place** (mesmo inode): `EMAIL_SMTP_PORT=2526`,
+  `STAGING_EMAIL_EXTERNAL_DELIVERY=ALLOW`.
+- `supervisorctl restart php-fpm` no container (OPcache). Downtime total medido da janela:
+  4,51 s (recreate do php-fpm para fixar IP); restart de PHP-FPM ≈ 0 s.
+
+### Certificação de produção
+
+- Canário controlado (destinatário MasterTrend): ledger `accepted/accepted/250`,
+  `email_queue` inalterada (0 inserções), `postqueue` e spool vazios, nenhum deferred.
+- Caixa local controlada: entrega confirmada, `DKIM-Signature d=mastertrend.info s=default`
+  com `SIGNATURE_VALID=True` contra o TXT publicado, `Date`/`To` RFC 5322 presentes.
+- Destinatário externo controlado (precedente autorizado): `relay=gmail-smtp-in…`,
+  `dsn=2.0.0 status=sent (250 2.0.0 OK)`, TLS 1.3, DKIM assinado.
+- Deduplicação do nonce comprovada (`duplicate_or_invalid`, nenhum reenvio);
+  após 60 s e após restart da instância dedicada: fila vazia, nenhum reenvio.
+- Fila histórica preservada (286 `sent`), gate `email_queue_worker.enabled` ausente,
+  fence `d851c04d…` e wrapper inalterados; MTA global sem mensagens MapOS.

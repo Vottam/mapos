@@ -60,3 +60,30 @@ dependências.
 Rollback completo do checkpoint pré-deploy (bundle + tar de arquivos + storage +
 dump do banco) está em `docs/mapos-rollback-runbook.md` na seção 5.3.3 e vale
 igual para esta versão, usando os artefatos da missão 5.3.4.
+
+
+## Adendo — rollback da correção de e-mail 5.3.4 (LIVE, 2026-12-30)
+
+Rollback **nunca** reativa fila histórica, nunca cria o gate
+`email_queue_worker.enabled`, nunca roda `email/process`/`email/retry` e nunca reabre
+registros `sending`.
+
+1. Reverter `.env` servido **in-place** (mesmo inode): `EMAIL_SMTP_PORT=2525` e
+   `STAGING_EMAIL_EXTERNAL_DELIVERY=FORBIDDEN`
+   (backup: `backups/application.env.before`, SHA-256 `7729b88b…`).
+2. `docker exec mapos_v521_cutover_php supervisorctl restart php-fpm`.
+3. Reverter os 24 arquivos do docroot pelos hashes do checkpoint
+   (`evidence/live-docroot-pre.sha256`), preservando
+   `application/config/email_queue_fence.json` (`d851c04d…`).
+4. Migration: `docker exec mapos_v521_cutover_php php /var/www/html/index.php tools migrate 20261224020000`
+   (down remove apenas `classification`/`smtp_code`; nenhuma linha do ledger é apagada).
+5. `systemctl disable --now postfix-mapos`; opcional remover `/etc/postfix-mapos`,
+   `/var/spool/postfix-mapos`, `/var/lib/postfix-mapos`.
+6. Restaurar `/etc/opendkim/TrustedHosts` de `backup/opendkim-TrustedHosts.before`
+   (SHA-256 `8812aaf0…`) e reiniciar `opendkim`. Opcional: reverter o compose
+   (`backup/docker-compose.live-cutover.yml.before`) e recriar o php-fpm — atenção:
+   sem o IP fixo o PHP pode receber outro endereço a cada recreate/reboot.
+7. Checkpoint Borg pré-promoção: `mapos-promo-pre-email-20261230T012408Z` (runtime +
+   secrets + Postfix/OpenDKIM + wrapper + compose), `mapos-db-20261230T012614Z`,
+   `mapos-files-20261230T012614Z`; pós-promoção: `mapos-promo-post-email-20261230T015500Z`
+   e `mapos-promo-post-db-20261230T015500Z`.
