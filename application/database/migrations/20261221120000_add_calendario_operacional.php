@@ -101,6 +101,19 @@ class Migration_add_calendario_operacional extends CI_Migration
             require_once APPPATH . 'libraries/Os_calendario_operacional.php';
         }
 
+        // `computus()` resolve o fuso via `Os_compromisso_prazo::zona()`. Em request
+        // web essa classe já foi carregada por MY_Controller::aplicarFusoOperacional();
+        // na CLI (`php index.php tools migrate`) o controlador é CI_Controller e nada a
+        // carrega — a migration fatalizava com "Class Os_compromisso_prazo not found"
+        // no meio do seed (reproduzido no ensaio KVM4_MAPOS_534_OPERATIONAL_COMMITMENTS
+        // _DEFINITIVE_LIVE_PROMOTION, sobre dump do LIVE). Carregar aqui torna a
+        // migration autossuficiente em qualquer caminho sem alterar o fuso efetivo:
+        // `Os_compromisso_prazo::fuso()` devolve o default America/Sao_Paulo enquanto
+        // ninguém chama `definirFuso()`, exatamente como no STAGING homologado.
+        if (! class_exists('Os_compromisso_prazo', false)) {
+            require_once APPPATH . 'libraries/Os_compromisso_prazo.php';
+        }
+
         if (! $this->db->table_exists('os_calendario_dias')) {
             $this->db->query('CREATE TABLE os_calendario_dias (
                 data DATE NOT NULL,
